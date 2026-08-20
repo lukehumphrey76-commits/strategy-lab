@@ -1,0 +1,390 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="description" content="Free, browser-only futures backtest assessment + prop-firm Monte Carlo tester (Lucid Trading & Apex Trader Funding). Drop a MultiCharts report or trade CSV — everything runs locally, your data never leaves your computer.">
+<link rel="icon" href="data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 100 100%22><text y=%22.9em%22 font-size=%2290%22>🧪</text></svg>">
+<title>Strategy Lab — futures backtest assessment</title>
+<style>
+  :root {
+    color-scheme: light;
+    --page:#f9f9f7; --surface-1:#fcfcfb; --surface-2:#f3f2ee;
+    --text-1:#0b0b0b; --text-2:#52514e; --muted:#898781;
+    --grid:#e1e0d9; --baseline:#c3c2b7; --border:rgba(11,11,11,0.10);
+    --series-1:#2a78d6; --series-2:#eb6834; --ref:#898781;
+    --good:#0ca30c; --good-text:#006300; --warn:#eda100; --crit:#d03b3b;
+    --pos:#1baf7a; --neg:#e34948;
+    --warn-bg:#fdf6e3; --accent-wash:rgba(42,120,214,0.10); --crit-wash:rgba(208,59,59,0.08);
+    --tier-S:#1baf7a; --tier-A:#0ca30c; --tier-B:#2a78d6; --tier-C:#eda100; --tier-D:#eb6834; --tier-E:#d03b3b;
+    --tier-S-glow: rgba(27,175,122,0.30);
+  }
+  :root[data-theme="dark"] {
+    color-scheme: dark;
+    --page:#0d0d0d; --surface-1:#1a1a19; --surface-2:#232322;
+    --text-1:#ffffff; --text-2:#c3c2b7; --muted:#898781;
+    --grid:#2c2c2a; --baseline:#383835; --border:rgba(255,255,255,0.10);
+    --series-1:#3987e5; --series-2:#d95926; --ref:#898781;
+    --good:#0ca30c; --good-text:#0ca30c; --warn:#c98500; --crit:#e66767;
+    --pos:#199e70; --neg:#e66767;
+    --warn-bg:#2a2416; --accent-wash:rgba(57,135,229,0.14); --crit-wash:rgba(230,103,103,0.12);
+    --tier-S:#199e70; --tier-A:#0ca30c; --tier-B:#3987e5; --tier-C:#c98500; --tier-D:#d95926; --tier-E:#e66767;
+    --tier-S-glow: rgba(25,158,112,0.35);
+  }
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) {
+      color-scheme: dark;
+      --page:#0d0d0d; --surface-1:#1a1a19; --surface-2:#232322;
+      --text-1:#ffffff; --text-2:#c3c2b7; --muted:#898781;
+      --grid:#2c2c2a; --baseline:#383835; --border:rgba(255,255,255,0.10);
+      --series-1:#3987e5; --series-2:#d95926; --ref:#898781;
+      --good:#0ca30c; --good-text:#0ca30c; --warn:#c98500; --crit:#e66767;
+      --pos:#199e70; --neg:#e66767;
+      --warn-bg:#2a2416; --accent-wash:rgba(57,135,229,0.14); --crit-wash:rgba(230,103,103,0.12);
+      --tier-S:#199e70; --tier-A:#0ca30c; --tier-B:#3987e5; --tier-C:#c98500; --tier-D:#d95926; --tier-E:#e66767;
+      --tier-S-glow: rgba(25,158,112,0.35);
+    }
+  }
+  * { box-sizing:border-box; }
+  body { margin:0; background:var(--page); color:var(--text-1);
+    font-family:system-ui,-apple-system,"Segoe UI",sans-serif; font-size:14px; line-height:1.45; }
+  .wrap { max-width:1500px; margin:0 auto; padding:22px 24px 90px; }
+  header.top { display:flex; align-items:baseline; justify-content:space-between; gap:12px; margin-bottom:16px; }
+  header.top h1 { font-size:21px; font-weight:650; margin:0; }
+  header.top h1 .v { font-size:12px; font-weight:400; color:var(--muted); }
+  header.top .sub { color:var(--text-2); font-size:12.5px; margin-top:3px; max-width:760px; }
+  header.top .sub em { color:var(--text-1); font-style:normal; font-weight:600; }
+  #themeBtn { background:none; border:1px solid var(--border); border-radius:8px; color:var(--text-2); padding:4px 10px; cursor:pointer; font-size:12px; white-space:nowrap; }
+  .card { background:var(--surface-1); border:1px solid var(--border); border-radius:12px; padding:18px 20px; margin-bottom:16px; }
+  .card h2 { font-size:15px; font-weight:650; margin:0 0 4px; display:flex; align-items:baseline; gap:8px; flex-wrap:wrap; }
+  .card h2 .tag { font-weight:400; color:var(--muted); font-size:12px; }
+  .card .note { color:var(--text-2); font-size:12.5px; }
+  .sectionlabel { font-size:11px; font-weight:650; color:var(--muted); text-transform:uppercase; letter-spacing:.05em; margin:0 0 8px; }
+
+  #drop { border:2px dashed var(--baseline); border-radius:12px; padding:38px 20px; text-align:center; cursor:pointer; color:var(--text-2); transition:background .15s,border-color .15s; }
+  #drop.hover { background:var(--accent-wash); border-color:var(--series-1); }
+  #drop .big { font-size:16px; font-weight:600; color:var(--text-1); margin-bottom:6px; }
+  #fileInput { display:none; }
+
+  .settings-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(232px,1fr)); gap:16px 22px; margin-top:10px; }
+  fieldset { border:none; margin:0; padding:0; }
+  fieldset legend { font-size:12px; font-weight:650; color:var(--text-2); text-transform:uppercase; letter-spacing:.04em; margin-bottom:6px; padding:0; }
+  .row { display:flex; align-items:center; justify-content:space-between; gap:8px; margin:4px 0; }
+  .row label { color:var(--text-2); font-size:12.5px; }
+  .row input[type="number"], .row select { width:106px; padding:3px 6px; border:1px solid var(--border); border-radius:6px; background:var(--page); color:var(--text-1); font-size:12.5px; font-variant-numeric:tabular-nums; }
+  .row input[type="checkbox"] { accent-color:var(--series-1); }
+  .runbar { display:flex; align-items:center; gap:14px; margin-top:14px; flex-wrap:wrap; }
+  #runBtn { background:var(--series-1); color:#fff; border:none; border-radius:8px; padding:8px 24px; font-size:14px; font-weight:600; cursor:pointer; }
+  #runBtn:disabled { opacity:.5; cursor:default; }
+  #progress { flex:1; min-width:120px; height:6px; background:var(--grid); border-radius:3px; overflow:hidden; display:none; }
+  #progress .bar { height:100%; width:0%; background:var(--series-1); transition:width .12s; }
+  #frictionEcho { color:var(--text-2); font-size:12px; }
+  #frictionEcho b { color:var(--text-1); }
+
+  .tiles { display:grid; grid-template-columns:repeat(auto-fit,minmax(148px,1fr)); gap:10px; margin:12px 0 4px; }
+  .tile { background:var(--page); border:1px solid var(--border); border-radius:10px; padding:10px 12px; }
+  .tile .lbl { font-size:11.5px; color:var(--text-2); margin-bottom:2px; }
+  .tile .val { font-size:22px; font-weight:650; }
+  .tile .sub2 { font-size:11px; color:var(--muted); margin-top:2px; }
+  .tile.hero .val { font-size:29px; }
+
+  .verdict-banner { display:flex; align-items:center; gap:12px; padding:12px 16px; border-radius:10px; margin:4px 0 10px; font-weight:600; font-size:15px; }
+  .verdict-banner .big { font-size:19px; font-weight:700; letter-spacing:.02em; }
+  .vb-deploy { background:rgba(12,163,12,0.12); }
+  .vb-track  { background:var(--accent-wash); }
+  .vb-iterate{ background:var(--warn-bg); }
+  .vb-fail   { background:var(--crit-wash); }
+
+  /* Tier badge — the hero verdict */
+  .tierRow { display:flex; align-items:center; gap:18px; margin:4px 0 12px; flex-wrap:wrap; }
+  .tierBadge { flex:0 0 auto; width:76px; height:76px; border-radius:18px; display:flex; align-items:center; justify-content:center;
+    font-size:40px; font-weight:800; color:#fff; font-family:system-ui,-apple-system,"Segoe UI",sans-serif; }
+  .tier-S { background:var(--tier-S); box-shadow:0 0 0 3px var(--tier-S-glow); }
+  .tier-A { background:var(--tier-A); } .tier-B { background:var(--tier-B); } .tier-C { background:var(--tier-C); }
+  .tier-D { background:var(--tier-D); } .tier-E { background:var(--tier-E); }
+  .tierMeta { flex:1 1 260px; min-width:220px; }
+  .tierLabel { font-size:17px; font-weight:700; display:flex; align-items:baseline; gap:8px; flex-wrap:wrap; }
+  .tierLabel .tierScoreNum { font-size:12.5px; font-weight:600; color:var(--text-2); }
+  .tierDesc { font-size:13px; color:var(--text-2); margin-top:3px; max-width:640px; }
+  .tierBreak { display:flex; gap:14px; flex-wrap:wrap; margin-top:8px; font-size:11.5px; color:var(--muted); }
+  .tierBreak b { color:var(--text-1); font-weight:600; }
+  .tierNote { font-size:12px; color:var(--warn); margin-top:4px; }
+
+  /* Export toolbar */
+  .exportbar { display:flex; gap:8px; margin:-4px 0 14px; flex-wrap:wrap; }
+  .ghostbtn { background:none; border:1px solid var(--border); border-radius:8px; color:var(--text-2); padding:5px 12px; cursor:pointer; font-size:12px; }
+  .ghostbtn:hover { background:var(--surface-2); }
+
+  /* Offscreen report, captured for PNG export and shown for print */
+  #reportContainer { position:fixed; left:-10000px; top:0; width:820px; background:var(--surface-1); padding:30px; }
+  .rpt-page { font-family:system-ui,-apple-system,"Segoe UI",sans-serif; color:var(--text-1); }
+  .rpt-title { font-size:21px; font-weight:700; }
+  .rpt-sub { color:var(--text-2); font-size:12.5px; margin:4px 0 16px; }
+  .rpt-verdict { display:flex; align-items:center; gap:16px; padding:16px 18px; border-radius:12px; margin-bottom:18px; background:var(--accent-wash); border:1px solid var(--border); }
+  .rpt-tierBadge { width:64px; height:64px; border-radius:16px; display:flex; align-items:center; justify-content:center; font-size:34px; font-weight:800; color:#fff; flex:0 0 auto; }
+  .rpt-vmeta .rpt-vlabel { font-size:16px; font-weight:700; }
+  .rpt-vmeta .rpt-vdesc { font-size:12.5px; color:var(--text-2); margin-top:2px; max-width:560px; }
+  .rpt-tiles { display:grid; grid-template-columns:repeat(3,1fr); gap:10px; margin-bottom:18px; }
+  .rpt-section-title { font-size:11px; font-weight:700; text-transform:uppercase; letter-spacing:.05em; color:var(--muted); margin:16px 0 6px; }
+  .rpt-recs { margin:0; padding-left:18px; font-size:12.5px; }
+  .rpt-recs li { margin-bottom:7px; }
+  .rpt-foot { margin-top:20px; padding-top:12px; border-top:1px solid var(--border); font-size:11px; color:var(--muted); }
+  @media print {
+    .wrap, #tip { display:none !important; }
+    #reportContainer { position:static !important; left:auto !important; top:auto !important; width:100% !important; padding:16px; }
+  }
+
+  /* Advanced settings disclosure */
+  details.advSettings { grid-column:1 / -1; margin-top:2px; }
+  details.advSettings > summary { font-size:12px; font-weight:650; color:var(--series-1); text-transform:uppercase; letter-spacing:.04em; cursor:pointer; padding:4px 0; list-style:none; }
+  details.advSettings > summary::-webkit-details-marker { display:none; }
+  details.advSettings > summary::before { content:'▸ '; }
+  details.advSettings[open] > summary::before { content:'▾ '; }
+  details.advSettings .settings-grid { margin-top:10px; }
+  .quickstart { font-size:12.5px; color:var(--text-2); background:var(--accent-wash); border-radius:8px; padding:8px 12px; margin-bottom:14px; }
+
+  .callout { border-left:3px solid var(--series-1); background:var(--surface-2); border-radius:0 8px 8px 0; padding:10px 14px; margin:12px 0; font-size:13px; }
+  .callout.crit { border-left-color:var(--crit); }
+  .callout.warn { border-left-color:var(--warn); }
+  .callout .ct { font-weight:650; margin-bottom:3px; }
+  .callout b { color:var(--text-1); }
+
+  table { border-collapse:collapse; width:100%; font-size:12.5px; margin-top:8px; }
+  th { text-align:right; color:var(--text-2); font-weight:600; padding:5px 8px; border-bottom:1px solid var(--baseline); }
+  th:first-child, td:first-child { text-align:left; }
+  td { text-align:right; padding:4px 8px; border-bottom:1px solid var(--grid); font-variant-numeric:tabular-nums; }
+  tr.best td { background:var(--accent-wash); font-weight:650; }
+  tr.excl td { color:var(--muted); }
+  .pos { color:var(--pos); } .neg { color:var(--neg); }
+
+  .recs { list-style:none; padding:0; margin:8px 0 0; }
+  .recs li { display:flex; gap:10px; padding:9px 0; border-bottom:1px solid var(--grid); font-size:13px; }
+  .recs li:last-child { border-bottom:none; }
+  .recs .pri { flex:0 0 auto; width:20px; height:20px; border-radius:50%; background:var(--series-1); color:#fff; font-size:11px; font-weight:700; display:flex; align-items:center; justify-content:center; margin-top:1px; }
+  .recs .pri.warn { background:var(--warn); } .recs .pri.crit { background:var(--crit); }
+  .recs .body b { color:var(--text-1); }
+  .recs .cost { color:var(--muted); font-size:11.5px; }
+
+  .chartbox { margin-top:14px; }
+  .chartbox .ctitle { font-size:13px; font-weight:650; margin-bottom:2px; }
+  .chartbox .csub { font-size:11.5px; color:var(--muted); margin-bottom:6px; }
+  .legend { display:flex; gap:16px; font-size:12px; color:var(--text-2); margin:4px 0 2px; flex-wrap:wrap; }
+  .legend .k { display:inline-flex; align-items:center; gap:6px; }
+  .legend .sw { width:14px; height:3px; border-radius:2px; display:inline-block; }
+  svg text { font-family:system-ui,-apple-system,"Segoe UI",sans-serif; }
+  .duo { display:grid; grid-template-columns:1fr 1fr; gap:18px; }
+  @media (max-width:760px){ .duo{grid-template-columns:1fr;} .settings-grid{grid-template-columns:1fr;} }
+  /* phones: wide tables scroll sideways instead of breaking the card layout */
+  @media (max-width:900px){ .card table { display:block; overflow-x:auto; white-space:nowrap; } }
+  #tip { position:fixed; pointer-events:none; display:none; z-index:10; background:var(--surface-1); border:1px solid var(--border); border-radius:8px; padding:7px 10px; font-size:12px; box-shadow:0 4px 14px rgba(0,0,0,.12); color:var(--text-1); font-variant-numeric:tabular-nums; }
+  #tip .t { font-weight:650; margin-bottom:3px; }
+  #tip .r { display:flex; align-items:center; gap:6px; color:var(--text-2); }
+  #tip .r b { color:var(--text-1); font-weight:600; margin-left:auto; padding-left:12px; }
+  .warnbox { background:var(--warn-bg); border:1px solid var(--border); border-radius:8px; padding:8px 12px; font-size:12.5px; margin-top:10px; }
+  .warnbox div { margin:2px 0; }
+  .hidden { display:none; }
+  .foot li { margin:4px 0; color:var(--text-2); font-size:12.5px; }
+  details summary { cursor:pointer; color:var(--text-2); font-size:12.5px; }
+  a { color:var(--series-1); }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header class="top">
+    <div>
+      <h1>Strategy Lab <span class="v">v3.6 · 2026-08-19 · free community tool</span></h1>
+      <div class="sub">Drop a MultiCharts report (.xlsx) or trade-list CSV. It re-prices your backtest at <em>real-market friction</em>, tells you whether the edge is real or geometry, and simulates a prop-firm evaluation. Everything runs locally — your trade data never leaves your computer.</div>
+    </div>
+    <button id="themeBtn" title="Toggle light/dark">◐ theme</button>
+  </header>
+
+  <div class="card">
+    <div id="drop">
+      <div class="big">Drop your trade file here</div>
+      <div>MultiCharts performance report (.xlsx, “List of Trades” sheet) or CSV export — or click to browse</div>
+    </div>
+    <input type="file" id="fileInput" accept=".csv,.xlsx,.xlsm,.xls,.txt">
+    <div style="margin-top:10px;display:flex;align-items:center;gap:10px;flex-wrap:wrap">
+      <button id="demoBtn" class="ghostbtn">▶ No file handy? Try it with synthetic demo data</button>
+      <span class="note">— loads a synthetic 3-year trade history (~800 seeded random trades with a small planted edge) in place of a real backtest file, so you can explore every feature first. The Monte Carlo simulation count is separate — 20,000 paths by default, in All settings → Simulation.</span>
+    </div>
+    <div id="loadInfo" class="note" style="margin-top:10px"></div>
+    <div id="loadWarn" class="warnbox hidden"></div>
+  </div>
+
+  <div class="card hidden" id="settingsCard">
+    <h2>Ready to run <span class="tag">everything below was auto-detected from your file — one question first</span></h2>
+    <div class="settings-grid">
+      <fieldset style="grid-column:1/-1;max-width:820px">
+        <legend>How many strategy variants did you try?</legend>
+        <div class="row" style="max-width:360px"><label>Variants you tried</label><input type="number" id="variantCount" value="1" step="1" min="1"></div>
+        <div class="note" style="margin-top:6px">Count every parameter set you tested before settling on this one — timeframes, thresholds, stop/target combos. The more you tried, the higher the statistical bar this backtest must clear, and being honest here can flip the verdict. If you only ever ran this exact strategy, leave it at 1.</div>
+      </fieldset>
+
+      <details class="advSettings">
+        <summary>All settings — instrument &amp; friction, account picker, data, simulation</summary>
+        <div class="settings-grid">
+          <fieldset>
+            <legend>Instrument &amp; friction</legend>
+            <div class="row"><label>Instrument</label><select id="instrument"></select></div>
+            <div class="row"><label>Slippage model</label><select id="slipPreset"></select></div>
+            <div class="row"><label>Commission / side ($)</label><input type="number" id="commSide" value="1.29" step="0.01"></div>
+          </fieldset>
+          <fieldset>
+            <legend>Prop firm account picker</legend>
+            <div class="row"><label>Firm</label><select id="firm"><option value="lucid">Lucid Trading</option><option value="apex">Apex Trader Funding</option></select></div>
+            <div class="row"><label>Challenge</label><select id="challenge"></select></div>
+            <div class="row"><label>Account size</label><select id="accountSize">
+              <option value="25000">$25,000</option>
+              <option value="50000" selected>$50,000</option>
+              <option value="100000">$100,000</option>
+              <option value="150000">$150,000</option>
+            </select></div>
+            <div class="row"><label id="evalFeeLabel">Eval fee ($/attempt)</label><input type="number" id="evalFee" value="150" step="10" min="0"></div>
+            <div class="row"><label>Eval size (mini-equiv)</label><input type="number" id="evalSize" value="1.0" step="0.1" min="0.1" max="10"></div>
+            <div class="row"><label>Breach basis</label><select id="breachMode"><option value="mae">Intraday unrealized (MAE)</option><option value="trade">Closed balance, per trade</option><option value="eod">Closing balance only</option></select></div>
+            <div class="note" style="margin-top:6px">Only used by “Analyze selected account only” — the main Run screens every account regardless. Rules &amp; prices verified <b>2026-08-19</b> against Lucid's and Apex's live checkout pages; firms change terms without notice, so re-check before buying. Every figure is editable.</div>
+          </fieldset>
+          <fieldset>
+            <legend>Data</legend>
+            <div class="row"><label>P&amp;L already net of costs</label><input type="checkbox" id="netOfCosts"></div>
+            <div class="row"><label>Analysis horizon (sessions)</label><input type="number" id="horizon" value="60" step="10" min="20"></div>
+          </fieldset>
+          <fieldset>
+            <legend>Friction detail</legend>
+            <div class="row"><label>Execute forward as</label><select id="execType"><option value="mini">Mini / full</option><option value="micro">Micro (10×)</option></select></div>
+            <div class="row"><label>Slippage (ticks / side)</label><input type="number" id="slipTicks" value="1.0" step="0.1" min="0"></div>
+            <div class="row"><label>Exchange+NFA / side ($)</label><input type="number" id="exchSide" value="1.39" step="0.01"></div>
+          </fieldset>
+          <fieldset>
+            <legend>Bracket overrides</legend>
+            <div class="row"><label>Target ($, blank=auto)</label><input type="number" id="tpDollars" placeholder="auto" step="10"></div>
+            <div class="row"><label>Stop ($, blank=auto)</label><input type="number" id="slDollars" placeholder="auto" step="10"></div>
+            <div class="row"><label>Session roll hour</label><select id="rollHour"><option value="18">18:00 (Eastern)</option><option value="17">17:00 (Central)</option></select></div>
+          </fieldset>
+          <fieldset>
+            <legend>Prop firm detail</legend>
+            <div class="row"><label id="consOnLabel">Apply consistency rule</label><input type="checkbox" id="consOn" checked></div>
+            <div class="row"><label>Blown-account cost ($)</label><input type="number" id="blownCost" value="1500" step="100"></div>
+          </fieldset>
+          <fieldset>
+            <legend>Simulation</legend>
+            <div class="row"><label>Simulations</label><input type="number" id="nSims" value="20000" step="5000" min="1000"></div>
+            <div class="row"><label>Bootstrap block</label><input type="number" id="blockLen" value="10" step="1" min="1"></div>
+            <div class="row"><label>Random seed</label><input type="number" id="seed" value="42" step="1"></div>
+          </fieldset>
+        </div>
+      </details>
+    </div>
+    <div class="quickstart">One click does it all: an honest statistical assessment of your backtest (is the edge real, or geometry and luck?), then a screen of <b>all 32 Lucid + Apex account configurations</b> to find the one that suits this strategy best. To test one specific account instead, open All settings, pick it, and use “Analyze selected account only”.</div>
+    <div class="runbar">
+      <button id="runBtn">🔎 Run assessment — find my best account</button>
+      <button id="autoDetectBtn" class="ghostbtn">Analyze selected account only</button>
+      <div id="progress"><div class="bar"></div></div>
+    </div>
+    <div id="autoDetectProgress" class="note hidden"></div>
+    <div id="runError" class="note hidden" style="color:var(--crit);margin-top:8px"></div>
+    <div id="frictionEcho" style="margin-top:10px"></div>
+  </div>
+
+  <div id="autoDetectCard" class="card hidden">
+    <h2>Best account for this strategy <span class="tag">screens Lucid + Apex — 32 account configurations</span></h2>
+    <div id="autoDetectSummary"></div>
+    <div class="tiles" id="autoDetectTiles"></div>
+    <div id="autoDetectTableWrap"><table id="autoDetectTable"></table></div>
+    <div id="autoDetectCallouts"></div>
+  </div>
+
+  <div id="results" class="hidden">
+    <div class="card" id="assessCard">
+      <h2>Strategy assessment <span class="tag" id="assessSubtitle"></span></h2>
+      <div class="exportbar">
+        <button id="exportPngBtn" class="ghostbtn">⬇ Download report (PNG)</button>
+        <button id="exportPrintBtn" class="ghostbtn">🖶 Print / Save as PDF</button>
+      </div>
+      <div class="tierRow" id="tierRow"></div>
+      <div id="verdictBanner"></div>
+      <div class="tiles" id="assessTiles"></div>
+      <div id="assessCallouts"></div>
+      <div class="chartbox">
+        <div class="ctitle">Net profit by year <span style="font-weight:400;color:var(--muted)">— at real-market friction</span></div>
+        <div class="csub" id="yearSub"></div>
+        <div id="yearChart"></div>
+      </div>
+      <details style="margin-top:10px"><summary>Exit-mix economics</summary><div id="exitTable"></div></details>
+    </div>
+
+    <div class="card" id="recCard">
+      <h2>What to do next <span class="tag">ranked — hypotheses to test, not parameters to tune</span></h2>
+      <ol class="recs" id="recList"></ol>
+    </div>
+
+    <div class="card">
+      <h2 id="propTitle">Prop firm — Lucid 50K Flex evaluation <span class="tag">target $3,000 · MLL $2,000 EOD-trailing, locks +$100 · no deadline</span></h2>
+      <div class="tiles" id="evalTiles"></div>
+      <div class="note" id="evalNote"></div>
+      <div id="evalCallouts"></div>
+      <div class="chartbox">
+        <div class="ctitle">Pass probability by position size</div>
+        <div class="csub" id="sweepSub"></div>
+        <div class="legend" id="sweepLegend"></div>
+        <div id="sweepChart"></div>
+      </div>
+      <details style="margin-top:10px"><summary>Size sweep table</summary><div id="sweepTable"></div></details>
+      <div class="chartbox">
+        <div class="ctitle">Breach-basis comparison at your size</div>
+        <div class="csub">The three readings of Lucid’s “EOD trailing” rule — the true rule is unconfirmed in writing; intraday-unrealized is the program’s standing assumption</div>
+        <div id="breachTable"></div>
+      </div>
+      <details style="margin-top:10px"><summary>Degradation — what if live is worse than the backtest?</summary><div id="degTable"></div></details>
+    </div>
+
+    <div class="card">
+      <h2>Funded account <span class="tag" id="fundedTag">tiers 2/3/4 minis by EOD profit · payout: 5 days ≥$150 · request 50% ≤ $2,000 · 90/10 split</span></h2>
+      <div class="tiles" id="fundTiles"></div>
+      <div id="fundVerdict" class="verdict-banner"></div>
+      <div class="duo">
+        <div class="chartbox"><div class="ctitle">Net expected first payout by size</div><div class="csub" id="fundEvSub"></div><div id="fundEvChart"></div></div>
+        <div class="chartbox"><div class="ctitle">Blow-up probability by size</div><div class="csub">Chance the funded account breaches before the first payout</div><div id="fundBlownChart"></div></div>
+      </div>
+      <details style="margin-top:10px"><summary>Funded sweep table</summary><div id="fundTable"></div></details>
+    </div>
+
+    <div class="card">
+      <h2>Method &amp; unverified rules</h2>
+      <ul class="foot" id="methodList"></ul>
+      <details style="margin-top:8px"><summary>Changelog</summary>
+        <ul class="foot">
+          <li><b>v3.6 (2026-08-19)</b> — pre-ship hardening: two statistical honesty fixes and one practical one. (1) Winner's-curse guard: the auto-detect winner is now re-simulated with independent seeds after selection, and every number reported for it comes from that fresh run — with a callout showing the selection-optimism gap, and a statistical-tie warning when the honest estimate lands below the runner-up (picking the max of 32 noisy estimates makes the selection run's own numbers optimistic by construction). (2) The funded size is now chosen on the lifetime objective, not first-payout EV — the sweep nominates the top 3 candidate sizes, each gets a full-year life simulation, best net lifetime income wins. (3) Wide tables scroll horizontally on phones instead of breaking the layout.</li>
+          <li><b>v3.5 (2026-08-19)</b> — lifetime income model: the ranking now simulates a full trading year (250 sessions) of the funded account's life instead of just the first payout. Every payout cycle runs at each firm's real per-request caps (Apex's rising 1st→6th schedule per size, from the payouts article; Lucid's flat 50%-≤-cap), qualifying days and the consistency window reset after every payout exactly as each firm's rules state, equity is debited by each withdrawal, Apex PAs close for good after their 6th payout while Lucid accounts keep paying, and banked payouts survive a later blow-up. Auto-detect now ranks by <i>lifetime advantage</i> — E[first-year funded income] net of blown-account cost, minus cost to get funded — per account and stacked, which finally gives Apex's 100%-split/6-payout structure and Lucid's indefinite account life a fair head-to-head. Both firms' full payout sequences were verified against hand-computed schedules to the dollar.</li>
+          <li><b>v3.4 (2026-08-19)</b> — Apex funded-account (PA) rules verified against Apex's own help articles and the DLL model upgraded to match. Apex DLLs are monitored in real time INCLUDING unrealized losses and auto-liquidate at the limit — so the simulation now (a) trips the DLL on a trade's intraday MAE even when the trade would have recovered, (b) bounds the day's loss at −DLL instead of letting a big loser close beyond it, and (c) lets liquidation shield the account by halting an excursion before it reaches the trailing threshold. Applies to Apex PAs (per-tier DLLs included) and Apex EOD-family evals; Lucid keeps its own EOD-assessed lock semantics, byte-identical to before. Also confirmed and documented: consistency is checked only at payout eligibility and is never account-ending, the trailing threshold is the only PA killer, and the behavioral rules a trade list can't see (flat by 4:59 PM ET, no news straddling, same-direction across stacked accounts) are now listed in the method notes.</li>
+          <li><b>v3.3 (2026-08-19)</b> — account stacking. Both firms allow same-direction trade copiers across your own funded accounts, but the ceilings differ sharply: <b>Apex 20 concurrent PAs vs Lucid 5 funded accounts</b> (each confirmed from the firms' own help articles). The comparison table gained a Stacked column (net advantage × the firm's ceiling), the shortlist now also confirms the top stacked candidates at full precision (an account ranked 5th per-account can be 1st stacked), and a “Best if you stack” tile names the stacked winner when it differs — with the honest warning that copied accounts pass, pay, and blow up together, so stacking multiplies the downside too.</li>
+          <li><b>v3.2 (2026-08-19)</b> — UI simplification pass. The page now uses wide screens properly (1500px layout), and the settings card asks just ONE question up front — how many variants you tried, the only input that genuinely needs a human answer — with everything else (instrument, friction, account picker, data, simulation controls) auto-detected and tucked into the All settings disclosure. Clarified the demo-data caption to distinguish the synthetic trade history (~800 trades) from the Monte Carlo simulation count (20,000 paths).</li>
+          <li><b>v3.1 (2026-08-19)</b> — Run assessment is now all-in-one: a single click assesses the strategy AND auto-detects the best account across all 32 Lucid + Apex configurations, landing on the winner's full results with the cross-firm comparison on top. Testing one specific account is still available via the “Analyze selected account only” button next to it.</li>
+          <li><b>v3.0 (2026-08-19)</b> — added <b>Apex Trader Funding</b>, the second firm: all 4 current product lines (Intraday Trail, EOD Trail, and both no-activation-fee variants) × 4 sizes = 16 configs, rules and prices transcribed from Apex's live checkout and help-center articles. New engine mechanics built for it: an intraday-trailing drawdown that ratchets in real time on unrealized open-trade highs (read from your file's Run-up column; conservative peak-before-trough ordering, with a loud warning when run-up data is missing), 30-day eval expiry modeled as a failed attempt in the renewal economics, published per-level scaling tiers with per-level daily loss limits, and the safety-net payout formula (drawdown+$100 stays in the account, first-request caps per size, 100% split). Auto-detect now ranks all 32 Lucid + Apex configurations in one cross-firm comparison, with activation fees included in the cost-to-get-funded. Lucid results are byte-identical to v2.6 — all new engine options are no-ops at Lucid defaults, verified by the regression suite.</li>
+          <li><b>v2.6 (2026-08-19)</b> — community-release polish. Added a synthetic demo-data mode (seeded random trades with a small planted edge) so anyone can explore the full tool without a backtest file; inline error reporting instead of browser alert boxes; a rules-verification date stamp in Settings; and an About section covering privacy (fully local, zero network calls after load), non-affiliation with Lucid, and scope of what a backtest simulation can and can't tell you.</li>
+          <li><b>v2.5 (2026-08-19)</b> — corrected the Lucid challenge lineup against live checkout screenshots. Removed LucidMaxx — it isn't a current Lucid product, despite an earlier support-article read suggesting it was. Replaced every estimated eval/instant-funding fee for LucidFlex, LucidPro, LucidDaily and LucidDirect with the real checkout price (with Lucid's standing coupon applied), confirmed identical whether or not the optional Daily Loss Limit toggle is on. Corrected LucidPro's Daily Loss Limit from "mandatory at $50K+" to optional and off by default, same as Flex and Daily. Corrected LucidDirect's DLL amounts at $100K/$150K to the real published figures, and flagged that Direct's DLL becomes a dynamic 60%-of-peak-balance rule once an account trails above its initial level — not modeled here.</li>
+          <li><b>v2.4 (2026-08-19)</b> — added every current Lucid challenge family (LucidFlex, LucidPro, LucidDaily, LucidDirect, LucidMaxx × $25K/$50K/$100K/$150K — 20 configs total, sourced from Lucid's own support articles; extrapolated fields are flagged as estimates and editable) and an Auto-detect best account button that coarsely screens the full lineup, confirms the top 4 at full simulation precision, and switches you to the winner with a side-by-side comparison. Added a daily-loss-limit soft-breach model (locks trading for the rest of the session, doesn't blow the account), a funded-stage consistency gate for the families that use one, and generalized the funded scaling tiers and eval-size sweep to any account's own contract cap. LucidDirect skips the eval stage entirely — its "cost to get funded" is a flat instant-funding fee, not a simulated pass rate.</li>
+          <li><b>v2.3 (2026-08-19)</b> — added a <i>fastest</i> eval size alongside the cheapest one. The engine now tracks average/median sessions-to-breach next to the existing sessions-to-pass, so the same renewal argument that priced $-to-eventually-pass can also price expected sessions-to-eventually-pass (failed attempts' avg time-to-breach, plus the final attempt's avg time-to-pass). Cheapest and fastest are often different sizes — small stays cheap by rarely breaching even though each attempt runs long; big resolves each attempt fast even though more of them end in a breach and a re-arm — so both are now shown side by side, with a plain-English callout explaining the trade-off when they disagree. The sweep table gained a Sessions/pass column next to $/pass, and rows are marked ★ cheapest / ⚡ fastest / ◀ yours.</li>
+          <li><b>v2.2 (2026-08-18)</b> — added an optimal eval-stage position size. A new Eval fee ($/attempt) setting feeds a $-to-eventually-pass metric (eval fee × (pass rate + breach rate) / pass rate — a re-arm-on-breach renewal model matching this eval's no-deadline rule) computed across the existing size sweep, surfaced as a Suggested eval size tile, a $/pass column in the sweep table, and a callout when the suggestion disagrees with your chosen size or the horizon hasn't resolved enough simulated paths to trust the pick. The eval stage optimizes for cheap-and-fast-to-pass; the funded stage below it optimizes for net expected value at an acceptable blow-up rate — deliberately different objectives, not the same sizing problem twice.</li>
+          <li><b>v2.1 (2026-08-17)</b> — added an S–E letter-grade verdict (weighted score across profit factor, noise-floor margin, year structure, gross/cost and the placebo panel, with hard caps for &lt;100 trades or negative real-friction expectancy); an auto-run bracket-geometry placebo panel (50 seeded coin-flip trials at the cost-adjusted null, empirical p-value) so the deploy bar's placebo criterion is no longer manual; one-click report export (PNG + print/PDF); and an Advanced Settings disclosure that hides friction detail, bracket overrides and simulation controls behind a toggle so the default view is just the handful of fields most people need.</li>
+          <li><b>v2.0 (2026-08-17)</b> — renamed Strategy Lab. Added: instrument library (13 CME futures) with real-market friction (commission + exchange/NFA fees + slippage, sourced Aug 2026); auto-detection and back-out of what the backtest already charged; professional assessment (edge-vs-geometry z, daily t vs variant-counted noise floor, yearly/halves stability, exit-mix economics, one-sided drift flag, gross/cost screen, expectancy CI); ranked next-steps; stop-vs-drawdown-room check. Prop module restructured behind a firm selector (Lucid first).</li>
+          <li><b>v1.0 (2026-08-17)</b> — Lucid 50K Flex Monte Carlo tester with zero-edge control, breach-basis comparison, degradation, size sweeps, net-EV funded optimum. Engine validated against the reference Python notebook.</li>
+        </ul>
+      </details>
+    </div>
+  </div>
+
+  <div class="card" id="aboutCard">
+    <h2>About this tool</h2>
+    <ul class="foot">
+      <li><b>Free &amp; community-built.</b> No account, no payment, no tracking. If it helped you, share it with another trader.</li>
+      <li><b>Private by design.</b> Everything — file parsing, statistics, all Monte Carlo simulation — runs locally in your browser. Your trade data never leaves your computer; this page makes no network requests after it loads.</li>
+      <li><b>Not affiliated with Lucid Trading or Apex Trader Funding.</b> This is an independent analysis tool. Challenge rules and prices were verified against both firms' live checkout pages on 2026-08-19, but prop firms change terms without notice — always confirm current rules and pricing with the firm before purchasing, and treat any figure marked as an estimate accordingly.</li>
+      <li><b>Educational use only — not financial advice.</b> A Monte Carlo of a backtest describes the backtest, not the future. Bootstrapped simulations assume past session-level behavior repeats; live trading involves regime change, execution slippage, and psychological factors no simulation captures. Nothing here is a recommendation to purchase any evaluation or trade any instrument. Trading futures involves substantial risk of loss.</li>
+    </ul>
+  </div>
+</div>
+<div id="tip"></div>
+<div id="reportContainer"></div>
+<script>
