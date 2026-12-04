@@ -44,8 +44,10 @@ renewal problem — cheapest and fastest $-and-sessions-to-eventually-pass,
 including re-arms, expiries, and activation fees. The funded stage is simulated
 over a full trading year of account life: every payout cycle at each firm's
 real per-request caps, qualifying-day and consistency resets after each payout,
-equity debited on withdrawal, Apex PAs closing after their 6th payout, Lucid
-accounts running on, and banked payouts surviving a later blow-up. The ranking
+equity debited on withdrawal, Apex PAs closing after their 6th payout,
+LucidFlex/LucidDirect moving live after their 5th, LucidPro/LucidDaily running
+on, Lucid's per-cycle profit goals and payout buffers, and banked payouts
+surviving a later blow-up. The ranking
 metric is **lifetime advantage** = E[first-year funded income] − E[cost to get
 funded], per account and multiplied by each firm's concurrent-account ceiling
 (Apex 20 copy-traded PAs vs Lucid 5 — both firms allow same-direction copiers
@@ -91,7 +93,8 @@ node test/audit_math.mjs   # 30+ independent checks with exact hand-derived answ
   arithmetic to the dollar, the DLL liquidation semantics (including the case
   where liquidation *shields* the account from the trailing threshold), both
   firms' full multi-payout lifetime sequences against hand-computed schedules
-  ($12,400 over exactly 6 Apex payouts; $10,575 over 6 Lucid cycles), and
+  ($12,400 over exactly 6 Apex payouts; $8,775 over 5 LucidFlex payouts; the
+  LucidPro profit-goal gate and buffer at $3,510 vs $2,610), and
   negative controls proving every new engine option is a byte-identical no-op
   at its defaults.
 - **`src/build.sh`** reproduces `index.html` byte-for-byte from the readable
@@ -101,9 +104,11 @@ node test/audit_math.mjs   # 30+ independent checks with exact hand-derived answ
 
 Prop-firm rules and prices were transcribed from Lucid Trading's and Apex
 Trader Funding's live checkout pages and official help-center articles on
-**2026-08-19**. Firms change terms without notice — every figure is editable in
-the UI, and the page tells you to re-verify before buying. Fields that are
-estimates (not published anywhere) are flagged as such in the tool. Exchange
+**2026-08-19** and re-verified on **2026-12-04**. Lucid is modeled at its
+checkout default (Daily Loss Limit ON, standard consistency), which is also its
+cheapest configuration. Firms change terms without notice — every figure is
+editable in the UI, and the page tells you to re-verify before buying. Fields
+that are estimates (not published anywhere) are flagged as such in the tool. Exchange
 and NFA fees are from the published CME schedule; default commissions are a
 retail-broker survey (all editable).
 
@@ -116,9 +121,11 @@ retail-broker survey (all editable).
 - The intraday-trail model assumes each trade's peak precedes its trough (the
   conservative reading — a trade list cannot say which came first).
 - Behavioral rules a trade list can't see are documented, not simulated: flat
-  by 4:59 PM ET at Apex, no news straddling, same-direction across stacked
-  accounts.
-- A Lucid account still open at the one-year mark retains value the lifetime
+  by 4:59 PM ET at Apex, no news straddling (a hard breach in funded
+  LucidDaily), same-direction across stacked accounts, Apex's hedging and PA
+  inactivity rules, Lucid's On Demand intraday payouts, Lucid's 60%-of-peak
+  scaling DLL, and LucidDaily's max-daily-profit move to live.
+- A LucidPro or LucidDaily account still open at the one-year mark retains value the lifetime
   metric doesn't count.
 - Validated in Chromium; other browsers should work but are less tested.
 

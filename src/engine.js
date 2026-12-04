@@ -322,6 +322,11 @@
       // maxPayouts payouts (Apex: 6) the account closes with its winnings banked. Collected payouts
       // are safe forever — blowing up later loses future income, never banked income.
       payoutMode: 'first', payoutCaps: null, maxPayouts: 0,
+      // cycleGoals — null (none) or an array of per-cycle net-profit goals indexed by payout number
+      // (last entry repeats): a payout is only allowed once profit SINCE THE LAST PAYOUT reaches the
+      // goal (LucidPro "minimum profit goal", LucidDirect "payout profit goal", and the Flex/Daily
+      // "positive net profit in the cycle" rule as a $1 goal).
+      cycleGoals: null,
     }, opts);
     const rng = mulberry32(o.seed);
     const cost = o.costNq, shift = o.shift;
@@ -417,7 +422,8 @@
           // until the first payout, so first-payout behavior is identical in both modes.
           const cycleProfit = equity - cycleBase;
           const fundedConsistency = cycleProfit > 0 ? highestDay / cycleProfit : Infinity;
-          if (qualNow >= o.needDays && equity > 0 && grossReq >= o.minReq && fundedConsistency <= o.fundedConsistencyLimit) {
+          const cycleGoal = o.cycleGoals ? o.cycleGoals[Math.min(nPay, o.cycleGoals.length - 1)] : -Infinity;
+          if (qualNow >= o.needDays && equity > 0 && grossReq >= o.minReq && fundedConsistency <= o.fundedConsistencyLimit && cycleProfit >= cycleGoal) {
             if (!lifeMode) {
               qualified++; qualFlag = true;
               payouts.push(grossReq * o.split);
