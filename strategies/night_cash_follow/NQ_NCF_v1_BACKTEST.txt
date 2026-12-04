@@ -1,0 +1,53 @@
+// NQ_NCF_v1 (Night Cash Follow) -- BACKTEST / FORWARD-PAPER file, 2026-12-04. Rule frozen in PREREG.md; do not edit inputs.
+// IDEA  From 2026-12-06 Nasdaq runs an overnight cash-stock session 21:00-03:55 ET. Market makers filling overnight QQQ / TQQQ /
+//       mega-cap orders hedge in NQ, the same way as their customers. Follow the first hour's move until that session closes.
+// RULE  Sun-Thu evenings. M = close of the 21:59 bar - open of the 21:00 bar (ET). A = mean of the last 20 full RTH ranges
+//       (09:31-16:00 ET end-stamped bars, today included - complete at 16:00). If |M| >= KMove x A: buy (M>0) / sell short (M<0)
+//       at the 22:00 open. Stop KStop x A from entry. Out at the 03:55 ET open. One trade a night. No target.
+// CHART @NQ or @MNQ 1-minute, end-stamped bars. ChartToET_Min = 60 on an exchange (Central) chart, 0 on an Eastern chart.
+// NO LIVE SAFETY BLOCKS (broker sync, room gate, floor stop, broker lock). Paper / backtest only until the desk adds them.
+// OVERLAP: NIGHT (NQ_NIGHTREV_v5) can be long 18:01-06:00 ET on the same nights - run on a separate paper account.
+inputs: KMove(0.10), KStop(0.30), AtrLen(20), Qty(1), ChartToET_Min(60), MinRTHBars(350);
+variables: tm(0), pt(0), rHi(0), rLo(0), inRTH(false), nBar(0), nR(0), atr(0), j(0), o2100(0), m(0), sig(0), stp(0), dow(0);
+arrays: rng[50](0);
+
+tm = Mod(IntPortion(Time * 0.01) * 60 + Mod(Time, 100) + ChartToET_Min + 1440, 1440);
+pt = tm[1];
+
+// ---- RTH range (09:31..16:00 ET end-stamped) -> A ----
+if pt < 571 and tm >= 571 and tm <= 960 then begin rHi = High; rLo = Low; inRTH = true; nBar = 1; end
+else if inRTH and tm > 571 and tm <= 960 then begin rHi = MaxList(rHi, High); rLo = MinList(rLo, Low); nBar = nBar + 1; end;
+if inRTH and pt < 960 and tm >= 960 then begin
+	inRTH = false;
+	if nBar >= MinRTHBars then begin
+		for j = 48 downto 0 begin rng[j + 1] = rng[j]; end;
+		rng[0] = rHi - rLo; nR = nR + 1;
+	end;
+	atr = 0;
+	if nR >= AtrLen then begin for j = 0 to AtrLen - 1 begin atr = atr + rng[j]; end; atr = atr / AtrLen; end;
+end;
+
+// ---- signal: 21:00 bar open (stamp 21:01 = 1261) .. 21:59 bar close (stamp 22:00 = 1320) ----
+if tm = 1261 then o2100 = Open;
+if pt < 1261 and tm > 1261 then o2100 = 0;               // missing 21:01 bar -> no signal tonight
+dow = DayOfWeek(Date);
+if ChartToET_Min > 0 and tm < ChartToET_Min then dow = Mod(dow + 1, 7);   // chart date lags ET date across midnight (n/a at 22:00)
+sig = 0;
+if MarketPosition = 0 and tm = 1320 and o2100 > 0 and atr > 0 and dow <= 4 then begin
+	m = Close - o2100;
+	if AbsValue(m) >= KMove * atr then sig = Sign(m);
+end;
+if sig = 1 then Buy ("NCF_L") Qty contracts next bar at market;
+if sig = -1 then SellShort ("NCF_S") Qty contracts next bar at market;
+
+// ---- stop and time exit (03:55 ET = 235) ----
+if MarketPosition = 1 then begin
+	stp = EntryPrice - KStop * atr;
+	if tm >= 235 and tm < 1260 then Sell ("NCF_Tx") next bar at market
+	else Sell ("NCF_Sx") next bar at stp stop;
+end;
+if MarketPosition = -1 then begin
+	stp = EntryPrice + KStop * atr;
+	if tm >= 235 and tm < 1260 then BuyToCover ("NCF_TxS") next bar at market
+	else BuyToCover ("NCF_SxS") next bar at stp stop;
+end;
