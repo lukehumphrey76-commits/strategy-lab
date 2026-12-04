@@ -51,7 +51,7 @@ dev window 2019-05-06 → 2022-12-31. 940 days → 356 trades (0.38/day).
 | daily t | 0.76 vs floor 1.18 (N=2) |
 | gross/cost | 1.35 (needs ≥ 3) |
 | years positive | 2 / 4 |
-| longs / shorts | +$5.84 / −$5.85 per trade gross-ish — the split is just NQ's up-drift |
+| longs / shorts | +$5.84 / −$5.85 net per trade — the split is just NQ's up-drift |
 | best account | LucidDaily $150K, lifetime advantage −$263 |
 
 ## Reading
