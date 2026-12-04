@@ -141,16 +141,19 @@ const approx = (a, b, tol) => Math.abs(a - b) <= tol;
 }
 
 /* ---------------------------------------------------------------- *
- * G. 50K-Flex invariance: the generalized tier config must reproduce the
- * original hardcoded 2/3/4-by-$1,000 rule exactly, and new engine options
+ * G. 50K-Flex invariance: the tier table must reproduce the published
+ * 2/3/4-by-$1,000 rule exactly, and new engine options
  * at their defaults must not change the reference-validated behavior.
  * ---------------------------------------------------------------- */
 {
   const cfg = L.getChallengeConfig('flex', 50000);
-  check('G1 flex 50K config == original constants',
-    cfg.tierStartMini === 2 && cfg.tierStepDollars === 1000 && cfg.tierMaxMini === 4 &&
-    cfg.target === 3000 && cfg.mll === 2000 && cfg.ddLock === 100 && cfg.dll === 0 &&
-    cfg.dayThr === 150 && cfg.needDays === 5 && cfg.minReq === 500 && cfg.maxReq === 2000 && cfg.split === 0.9);
+  // Dec 2026: Lucid's published Flex 50K scaling plan is still the original 2/3/4-by-$1,000 rule
+  // (now carried as a tierTable); the DLL is modeled ON ($1,200, checkout default).
+  check('G1 flex 50K config == published constants',
+    JSON.stringify(cfg.tierTable.map(t => [t.thr, t.maxMini])) === '[[0,2],[1000,3],[2000,4]]' && cfg.tierTable.every(t => t.dll === 1200) &&
+    cfg.target === 3000 && cfg.mll === 2000 && cfg.ddLock === 100 && cfg.dll === 1200 && cfg.evalDll === 1200 &&
+    cfg.dayThr === 150 && cfg.needDays === 5 && cfg.minReq === 500 && cfg.maxReq === 2000 && cfg.split === 0.9 &&
+    cfg.consistencyPct === 0.4 && cfg.maxPayouts === 5);
   // Direct's published MLL/DLL divergence at 100K/150K
   const d100 = L.getChallengeConfig('direct', 100000), d150 = L.getChallengeConfig('direct', 150000);
   check('G2 Direct MLL/DLL overrides (3500/2100, 5000/3000)',
@@ -253,7 +256,7 @@ const approx = (a, b, tol) => Math.abs(a - b) <= tol;
   const a = E.simulateEval(pool, { nSims: 300, nContracts: 2, costNq: 20, seed: 14 });
   const b = E.simulateEval(pool, { nSims: 300, nContracts: 2, costNq: 20, seed: 14, trailMode: 'eod', deadline: 0 });
   const fa = E.simulateFunded(pool, { nSims: 300, nContracts: 2, costNq: 20, seed: 15 });
-  const fb = E.simulateFunded(pool, { nSims: 300, nContracts: 2, costNq: 20, seed: 15, trailMode: 'eod', tierTable: null, safetyNet: 0 });
+  const fb = E.simulateFunded(pool, { nSims: 300, nContracts: 2, costNq: 20, seed: 15, trailMode: 'eod', tierTable: null, safetyNet: 0, cycleGoals: null });
   check('J6 negative control: new options at defaults are exact no-ops',
     JSON.stringify(a) === JSON.stringify(b) && JSON.stringify(fa) === JSON.stringify(fb));
 }
@@ -297,7 +300,7 @@ const approx = (a, b, tol) => Math.abs(a - b) <= tol;
 {
   // L1: Apex 50K, +$250/contract/session (tiers 2->3@$1.5k->4@$3k => daily P&L 500,500,500,750,750,
   // then 750,750,1000,1000,1000 per cycle...). Hand-derived full 6-payout sequence with the real
-  // caps [1500,1500,2000,2500,2500,3000], $2,100 safety net, 100% split, consistency 50% per cycle:
+  // EOD-line caps [1500,1500,2000,2500,2500,3000] (asserted in L2c), $2,100 safety net, 100% split, consistency 50% per cycle:
   //   d5:  equity 3000, avail 900   -> pay  $900   d10: equity 6600-cycle, cap 1500 -> $1,500
   //   d15: cap 2000 -> $2,000       d20: cap 2500 -> $2,500
   //   d25: cap 2500 -> $2,500       d30: cap 3000 -> $3,000, PA completes (6 payouts)
@@ -316,22 +319,55 @@ const approx = (a, b, tol) => Math.abs(a - b) <= tol;
     `total ${r.expLifetimeIncome}, n ${r.avgPayoutsCollected}, done ${r.completedRate}`);
 }
 {
-  // L2: Lucid Flex 50K, same +$250/contract feed, linear tiers 2/3/4, request 50% <= $2,000 cap,
-  // 90% split, no safety net, no consistency, unlimited payouts. Hand-derived over 30 sessions:
-  //   d5: request min(2000, .5x3500)=1750 -> $1,575    d10: 2000 -> $1,800
-  //   d15/20/25/30: capped 2000 each -> $1,800 x 4     TOTAL = $10,575, 6 payouts, no closure.
+  // L2: Lucid Flex 50K (Dec 2026 rules), same +$250/contract feed asking for 4 contracts. Published
+  // scaling plan 2 -> 3 @$1k -> 4 @$2k by prior-EOD profit, 5 days >= $150, request 50% <= $2,000,
+  // 90% split, no buffer, positive cycle profit, account moves live after 5 payouts.
+  //   d1-5: 500,500,750,750,1000 -> equity 3500, request min(2000, 1750) = 1750 -> $1,575, eq 1750
+  //   d6-10: tier 3 then 4 -> 750,1000x4 -> eq 6500, request 2000 -> $1,800, eq 4500
+  //   d15/20/25: 4 contracts, request 2000 each -> $1,800 x 3; 5th payout on d25 closes it.
+  //   TOTAL = $8,775, exactly 5 payouts, completed.
   const cfg = L.getAccountConfig('lucid', 'flex', 50000);
   const pool = Array.from({ length: 20 }, () => [{ g: 280, m: null, r: 0 }]);
   const r = E.simulateFunded(pool, {
     nSims: 60, nContracts: 4, costNq: 30, breachMode: 'trade', seed: 32,
-    horizon: 30, payoutMode: 'life', payoutCaps: null, maxPayouts: 0,
-    mll: cfg.mll, ddLock: cfg.paDdLock, tierStartMini: cfg.tierStartMini, tierStepDollars: cfg.tierStepDollars,
-    tierMaxMini: cfg.tierMaxMini, needDays: cfg.needDays, dayThr: cfg.dayThr, minReq: cfg.minReq,
-    reqFrac: cfg.reqFrac, maxReq: cfg.maxReq, split: cfg.split,
+    horizon: 40, payoutMode: 'life', payoutCaps: cfg.payoutCaps, maxPayouts: cfg.maxPayouts,
+    mll: cfg.mll, ddLock: cfg.paDdLock, tierTable: cfg.tierTable, dll: cfg.dll, cycleGoals: cfg.cycleGoals,
+    needDays: cfg.needDays, dayThr: cfg.dayThr, minReq: cfg.minReq,
+    reqFrac: cfg.reqFrac, maxReq: cfg.maxReq, split: cfg.split, safetyNet: cfg.safetyNet,
   });
-  check('L2 Lucid Flex 50K life exact over 30 sessions ($10,575, 6 payouts, stays open)',
-    r.expLifetimeIncome === 10575 && r.avgPayoutsCollected === 6 && r.completedRate === 0,
-    `total ${r.expLifetimeIncome}, n ${r.avgPayoutsCollected}`);
+  check('L2 Lucid Flex 50K life exact ($8,775, 5 payouts, moves live)',
+    r.expLifetimeIncome === 8775 && r.avgPayoutsCollected === 5 && r.completedRate === 1 && r.avgDaysToQualify === 5,
+    `total ${r.expLifetimeIncome}, n ${r.avgPayoutsCollected}, done ${r.completedRate}`);
+}
+{
+  // L2b: LucidPro 50K — per-cycle profit goal gate + MLL+$100 buffer + 40% funded consistency.
+  // 2 contracts at +$250 = +$500/day, full size (no scaling). Buffer $2,100, caps 2,000 then 2,500.
+  //   d1-2 fail consistency (100%, 50%); d3 passes it but 1500 - 2100 < $500 min; d6 eq 3000 ->
+  //   request 900 -> $810, eq 2100. Each later cycle: 3 days to clear 40% -> eq 3600, request 1500
+  //   -> $1,350. Over 12 sessions: d6, d9, d12 -> $3,510, 3 payouts.
+  // Discriminating twin: a $2,000 cycle goal delays cycle 2 to d10 (request 2000 -> $1,800):
+  //   $810 + $1,800 = $2,610, 2 payouts. Exact.
+  const cfg = L.getAccountConfig('lucid', 'pro', 50000);
+  const pool = Array.from({ length: 20 }, () => [{ g: 280, m: null, r: 0 }]);
+  const run = goals => E.simulateFunded(pool, {
+    nSims: 60, nContracts: 2, costNq: 30, breachMode: 'trade', seed: 34,
+    horizon: 12, payoutMode: 'life', payoutCaps: cfg.payoutCaps, maxPayouts: cfg.maxPayouts || 0,
+    mll: cfg.mll, ddLock: cfg.paDdLock, tierTable: cfg.tierTable, dll: cfg.dll, cycleGoals: goals,
+    needDays: cfg.needDays, dayThr: cfg.dayThr, minReq: cfg.minReq, reqFrac: cfg.reqFrac,
+    maxReq: cfg.maxReq, split: cfg.split, safetyNet: cfg.safetyNet, fundedConsistencyLimit: cfg.consistencyPct,
+  });
+  const a = run(cfg.cycleGoals), b = run([2000]);
+  check('L2b LucidPro 50K goal gate + buffer exact ($3,510 x3 vs $2,610 x2 with a $2k goal)',
+    cfg.safetyNet === 2100 && cfg.cycleGoals[0] === 500 &&
+    a.expLifetimeIncome === 3510 && a.avgPayoutsCollected === 3 && b.expLifetimeIncome === 2610 && b.avgPayoutsCollected === 2,
+    `goal500 ${a.expLifetimeIncome}/${a.avgPayoutsCollected}, goal2000 ${b.expLifetimeIncome}/${b.avgPayoutsCollected}`);
+}
+{
+  // L2c: Apex cap ladders are per family (Dec 2026): EOD keeps the L1 ladder, intraday differs.
+  const eod = L.getAccountConfig('apex', 'eod', 50000).payoutCaps;
+  const intra = L.getAccountConfig('apex', 'intraday', 50000).payoutCaps;
+  check('L2c Apex 50K payout caps per family',
+    JSON.stringify(eod) === '[1500,1500,2000,2500,2500,3000]' && JSON.stringify(intra) === '[1500,2000,2500,2500,3000,3000]');
 }
 {
   // L3: negative control — payoutMode:'first' must be byte-identical to omitting the new options.

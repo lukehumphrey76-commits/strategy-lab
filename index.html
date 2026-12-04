@@ -745,6 +745,11 @@ break;case"<bookViews":;case"<bookViews>":;case"</bookViews>":break;case"<workbo
       // maxPayouts payouts (Apex: 6) the account closes with its winnings banked. Collected payouts
       // are safe forever — blowing up later loses future income, never banked income.
       payoutMode: 'first', payoutCaps: null, maxPayouts: 0,
+      // cycleGoals — null (none) or an array of per-cycle net-profit goals indexed by payout number
+      // (last entry repeats): a payout is only allowed once profit SINCE THE LAST PAYOUT reaches the
+      // goal (LucidPro "minimum profit goal", LucidDirect "payout profit goal", and the Flex/Daily
+      // "positive net profit in the cycle" rule as a $1 goal).
+      cycleGoals: null,
     }, opts);
     const rng = mulberry32(o.seed);
     const cost = o.costNq, shift = o.shift;
@@ -840,7 +845,8 @@ break;case"<bookViews":;case"<bookViews>":;case"</bookViews>":break;case"<workbo
           // until the first payout, so first-payout behavior is identical in both modes.
           const cycleProfit = equity - cycleBase;
           const fundedConsistency = cycleProfit > 0 ? highestDay / cycleProfit : Infinity;
-          if (qualNow >= o.needDays && equity > 0 && grossReq >= o.minReq && fundedConsistency <= o.fundedConsistencyLimit) {
+          const cycleGoal = o.cycleGoals ? o.cycleGoals[Math.min(nPay, o.cycleGoals.length - 1)] : -Infinity;
+          if (qualNow >= o.needDays && equity > 0 && grossReq >= o.minReq && fundedConsistency <= o.fundedConsistencyLimit && cycleProfit >= cycleGoal) {
             if (!lifeMode) {
               qualified++; qualFlag = true;
               payouts.push(grossReq * o.split);
@@ -953,18 +959,22 @@ break;case"<bookViews":;case"<bookViews>":;case"</bookViews>":break;case"<workbo
   };
 
   /* -----------------------------------------------------------------------
-   * Lucid Trading challenge library — every current account size, across
-   * every current challenge family, sourced Aug 2026 from Lucid's own
-   * support.lucidtrading.com articles (cited per field below). Fields not
-   * published anywhere are extrapolated from the one size Lucid DOES publish
-   * a full schedule for ($50K) using the stated rule/scaling, and flagged
-   * `sourced:false` so the UI can say so — never presented as confirmed.
+   * Lucid Trading challenge library — every current account size across the
+   * four current families, re-verified 2026-12-04 against lucidtrading.com's
+   * plan cards and support.lucidtrading.com (per-plan customization,
+   * evaluation, funded, payouts, scaling and DLL articles). Lucid now
+   * publishes every payout figure per size, so nothing below is extrapolated
+   * from the $50K account any more.
+   *
+   * Modeled at the checkout DEFAULT, which is also the cheapest config:
+   * Daily Loss Limit ON (eval + funded, soft EOD-style lock), standard
+   * consistency (40% on Flex/Daily), LucidDaily with EOD eval drawdown and
+   * intraday funded drawdown. DLL ON also unlocks Lucid's intraday
+   * "On Demand Payouts" — a timing perk that isn't modeled.
    * ------------------------------------------------------------------- */
 
-  // Target/MLL/contract-cap grid: identical across LucidFlex, LucidPro and
-  // LucidDaily (confirmed independently on each family's own checkout page).
-  // LucidDirect's MLL diverges at 100K/150K — overridden
-  // per-family below. maxMini is the contract cap in minis (micros = x10).
+  // Target/MLL/contract-cap grid: identical across LucidFlex, LucidPro and LucidDaily.
+  // LucidDirect's MLL diverges at 100K/150K — overridden per-family below.
   const LUCID_SIZE_GRID = {
     25000:  { target: 1250, mll: 1000, maxMini: 2 },
     50000:  { target: 3000, mll: 2000, maxMini: 4 },
@@ -973,66 +983,87 @@ break;case"<bookViews":;case"<bookViews>":;case"</bookViews>":break;case"<workbo
   };
   const LUCID_SIZES = Object.keys(LUCID_SIZE_GRID).map(Number).sort((a, b) => a - b);
 
-  // Every family shares the same MLL "lock at start+$100" trailing mechanic
-  // (confirmed on Flex/Pro/Daily/Direct's own drawdown articles — worded
-  // identically on each), so ddLock is a flat 100 everywhere.
+  // EOD trail locks at start + $100 on every family.
   const LUCID_DD_LOCK = 100;
 
-  // Payout-qualifying mechanics ($ threshold per qualifying day, request cap,
-  // request floor) are published in full only for the $50K account; scaled
-  // here proportionally to account size for the others (sourced:false).
-  // needDays is set per family from each product's own headline claim
-  // ("daily payouts" / "3-day payout cycles" / Flex's published 5 days) —
-  // the exact number for Direct is not published, so it defaults to Flex's
-  // confirmed 5.
-  function scaledPayout(size, needDays) {
-    const k = size / 50000;
-    return { needDays, dayThr: Math.round(150 * k), minReq: Math.round(500 * k), reqFrac: 0.5, maxReq: Math.round(2000 * k) };
-  }
+  // Optional checkout DLL (Flex/Pro/Daily), modeled ON. Soft breach: locks trading for the session.
+  const LUCID_DLL = { 25000: 600, 50000: 1200, 100000: 1800, 150000: 2700 };
 
-  // LucidMaxx does not exist as a current Lucid product — removed after checking against live checkout
-  // pages (Aug 2026). The four families below were re-verified the same way: fee defaults are the
-  // real one-time-payment checkout price (with Lucid's own standing "VAULT" coupon applied) for each
-  // size, confirmed identical whether or not the optional Daily Loss Limit toggle is on — DLL only
-  // changes the separate account-reset fee (cheaper with DLL on), which this tool doesn't model, so
-  // the toggle has no bearing on the eval-fee number used here.
+  // LucidFlex funded scaling plan (support: lucidflex-scaling-plan), per size, updated at session
+  // close from simulated profit. Pro/Daily/Direct publish no scaling plan (Pro: "no scaling plan,
+  // access to max contract size immediately").
+  const LUCID_FLEX_SCALING = {
+    25000:  [[0, 1], [1000, 2]],
+    50000:  [[0, 2], [1000, 3], [2000, 4]],
+    100000: [[0, 3], [1000, 4], [2000, 5], [3000, 6]],
+    150000: [[0, 4], [1000, 5], [2000, 6], [3000, 8], [4500, 10]],
+  };
+
+  // Fee defaults: one-time checkout price with Lucid's standing VAULT coupon (30% off), at the
+  // default config above, read off lucidtrading.com on 2026-12-04.
   const LUCID_CHALLENGES = {
     flex: {
       name: 'LucidFlex', evalRequired: true,
-      consistencyStage: 'eval', consistencyPct: 0.50,       // support: lucidflex-evaluation-account; confirmed on checkout card
-      dllStage: 'optional', dllBySize: { 25000: null, 50000: null, 100000: null, 150000: null },  // checkout toggle ($600/$1,200/$1,800/$2,700 if enabled), off by default — simulated off here to match
-      minTradeDays: 0, needDays: 5,
-      split: 0.90,                                           // support: lucidflex-funded-account
-      feeDefault: { 25000: 50, 50000: 90, 100000: 171, 150000: 250 },   // checkout price w/ coupon, Aug 2026
-      notes: 'Most flexible: no funded consistency. The Daily Loss Limit is an optional checkout add-on ($600/$1,200/$1,800/$2,700 by size), off by default — this run assumes it’s off, same as the checkout default; turning it on lowers the account-reset fee, which isn’t modeled here.',
+      consistencyStage: 'eval', consistencyPct: 0.40,        // 40% standard, 50% is a paid add-on
+      dllOn: true, scaling: true,
+      // support: lucidflex-payouts — 5 days at the per-size minimum, positive net profit in the
+      // cycle, request 50% of profit up to a flat per-size cap, $500 min, no buffer, max 5 payouts
+      // per account (then moved live).
+      needDays: 5, dayThr: { 25000: 100, 50000: 150, 100000: 200, 150000: 250 },
+      reqFrac: 0.5, buffer: false, cycleGoals: [1],
+      caps: { 25000: [1000], 50000: [2000], 100000: [2500], 150000: [3000] },
+      maxPayouts: 5,
+      split: 0.90,
+      feeDefault: { 25000: 53.20, 50000: 88.90, 100000: 150.50, 150000: 226.10 },
+      notes: 'No funded consistency, no payout buffer. Modeled at the checkout default: Daily Loss Limit ON (cheapest) and 40% eval consistency. Funded size follows Lucid’s published per-size scaling plan. The account is moved live after its 5th payout, so the sim stops collecting there.',
     },
     pro: {
       name: 'LucidPro', evalRequired: true,
-      consistencyStage: 'funded', consistencyPct: 0.40,      // support: lucidpro-consistency-percentage (post Nov-28-2025 rate)
-      dllStage: 'optional', dllBySize: { 25000: null, 50000: null, 100000: null, 150000: null },  // checkout toggle ($600/$1,200/$1,800/$2,700 if enabled), off by default — NOT mandatory as earlier assumed
-      minTradeDays: 0, needDays: 3, needDaysSourced: false,   // "pass in one day"; payout cadence inferred from "3-day payout cycles" marketing, not an official rules page
+      consistencyStage: 'funded', consistencyPct: 0.40,      // support: lucidpro-payouts, resets each payout
+      dllOn: true, scaling: false,
+      // support: lucidpro-payouts — no qualifying days; a per-cycle profit goal; buffer = initial
+      // MLL + $100, only profit above it is requestable; $500 min; first-payout cap then a higher
+      // cap for payouts 2+.
+      needDays: 0, dayThr: null,
+      cycleGoalsBySize: { 25000: [250], 50000: [500], 100000: [750], 150000: [1000] },
+      reqFrac: 1.0, buffer: true,
+      caps: { 25000: [1000, 1500], 50000: [2000, 2500], 100000: [2500, 3000], 150000: [3000, 3500] },
+      maxPayouts: 0,
       split: 0.90,
-      feeDefault: { 25000: 71, 50000: 115, 100000: 180, 150000: 246 },  // checkout price w/ coupon, Aug 2026
-      notes: '40% consistency applies at the FUNDED stage, not the eval — opposite of Flex. The Daily Loss Limit is an optional checkout add-on ($600/$1,200/$1,800/$2,700 by size), off by default — not mandatory, despite an earlier support-article read suggesting otherwise; turning it on lowers the account-reset fee, which isn’t modeled here.',
+      feeDefault: { 25000: 81.20, 50000: 126, 100000: 190.40, 150000: 255.50 },
+      notes: '40% consistency applies at the FUNDED stage (resets each payout). Payouts need a per-cycle profit goal rather than qualifying days, and only profit above the MLL+$100 buffer is withdrawable. No scaling plan. Modeled with the Daily Loss Limit ON (checkout default, cheapest); with it on, Lucid raises the funded DLL to 60% of peak EOD profit once you’re up, which isn’t modeled — the fixed DLL here is the floor.',
     },
     daily: {
       name: 'LucidDaily', evalRequired: true,
-      consistencyStage: 'eval', consistencyPct: 0.50,        // support: luciddaily-evaluation; confirmed on checkout card
-      dllStage: 'optional', dllBySize: { 25000: null, 50000: null, 100000: null, 150000: null },  // checkout toggle ($600/$1,200/$1,800/$2,700 if enabled), off by default
-      minTradeDays: 0, needDays: 1, needDaysSourced: false,   // payout cadence inferred from the product's own "daily payouts" framing
+      consistencyStage: 'eval', consistencyPct: 0.40,         // 40% standard (30% / 50% options)
+      dllOn: true, scaling: false,
+      evalTrail: 'eod', fundedTrail: 'intraday',              // checkout default
+      // support: luciddaily-payouts — no qualifying days, positive net profit since last payout,
+      // buffer = MLL + $100, withdraw everything above it (no per-request cap), $500 min.
+      needDays: 0, dayThr: null,
+      reqFrac: 1.0, buffer: true, cycleGoals: [1],
+      caps: null,
+      maxPayouts: 0,
       split: 0.90,
-      feeDefault: { 25000: 68, 50000: 94, 100000: 157, 150000: 222 },   // checkout price w/ coupon, Aug 2026
-      notes: 'Eval drawdown (EOD vs intraday) is a checkout choice — modeled here at EOD, the closer match to Flex’s defaults. The Daily Loss Limit is a separate optional checkout add-on ($600/$1,200/$1,800/$2,700 by size), off by default — turning it on lowers the account-reset fee, which isn’t modeled here. Funded accounts always use intraday drawdown regardless of eval choice.',
+      feeDefault: { 25000: 60.20, 50000: 85.40, 100000: 140, 150000: 200.20 },
+      notes: 'Modeled at the checkout default: EOD drawdown in the eval, INTRADAY trailing drawdown in the funded account, Daily Loss Limit ON, 40% eval consistency. Funded payouts: everything above the MLL+$100 buffer, no cap. Not modeled: the max-daily-profit rule ($6K/$8K/$10K/$12K moves you live) and the funded-account news ban — trading US high-impact news (1 minute either side) is a hard breach.',
     },
     direct: {
-      name: 'LucidDirect', evalRequired: false,               // support: general-faq ("no evaluation stage")
-      mllOverride: { 100000: 3500, 150000: 5000 },             // support: luciddirect-drawdown; confirmed on checkout card
-      consistencyStage: 'funded', consistencyPct: 0.20,       // support: general-faq; confirmed on checkout card
-      dllStage: 'funded', dllBySize: { 25000: null, 50000: 1200, 100000: 2100, 150000: 3000 },  // "below initial trail" DLL, confirmed on checkout card
-      minTradeDays: 0, needDays: 5,
+      name: 'LucidDirect', evalRequired: false,               // instant funded, no evaluation
+      mllOverride: { 100000: 3500, 150000: 5000 },
+      consistencyStage: 'funded', consistencyPct: 0.20,
+      dllOn: false, scaling: false,
+      dllBySize: { 25000: null, 50000: 1200, 100000: 2100, 150000: 3000 },  // fixed, not optional
+      // support: luciddirect-payout-objectives — a per-cycle profit goal (higher for payout 1),
+      // 20% consistency, $500 min, caps for payouts 1-3 then 4-5.
+      needDays: 0, dayThr: null,
+      cycleGoalsBySize: { 25000: [1500, 1250], 50000: [3000, 2500], 100000: [6000, 3500], 150000: [9000, 4500] },
+      reqFrac: 1.0, buffer: false,
+      caps: { 25000: [1000, 1000, 1000, 1000, 1000], 50000: [2000, 2000, 2000, 2500, 2500], 100000: [2500, 2500, 2500, 3000, 3000], 150000: [3000, 3000, 3000, 3500, 3500] },
+      maxPayouts: 5,
       split: 0.90,
-      feeDefault: { 25000: 230, 50000: 361, 100000: 490, 150000: 585 },  // instant-funding fee, checkout price w/ coupon, Aug 2026
-      notes: 'No evaluation — pay an instant-funding fee instead of an eval fee, and start on the funded simulation directly. Stricter 20% consistency. The DLL above is the flat "below initial trail" amount only — once the account trails above its initial level Lucid switches to a dynamic 60%-of-peak-EOD-balance limit that this tool doesn’t model, so treat the DLL here as a floor, not the whole rule.',
+      feeDefault: { 25000: 230.30, 50000: 360.50, 100000: 490, 150000: 585.20 },
+      notes: 'No evaluation — pay an instant-funding fee and start funded. Stricter 20% consistency and a per-cycle profit goal ($1,500/$3,000/$6,000/$9,000 for the first payout, lower after). Lucid’s cap table stops at payout 5, so the sim treats 5 as the limit. The DLL is the fixed "below initial trail" amount; above the initial trail Lucid switches to 60% of peak EOD profit, not modeled — treat it as a floor.',
     },
   };
   const LUCID_CHALLENGE_KEYS = Object.keys(LUCID_CHALLENGES);
@@ -1042,35 +1073,42 @@ break;case"<bookViews":;case"<bookViews>":;case"</bookViews>":break;case"<workbo
     const fam = LUCID_CHALLENGES[familyKey]; if (!fam) return null;
     const grid = LUCID_SIZE_GRID[size]; if (!grid) return null;
     const mll = (fam.mllOverride && fam.mllOverride[size] != null) ? fam.mllOverride[size] : grid.mll;
-    const dll = fam.dllBySize ? (fam.dllBySize[size] || 0) : 0;
-    const payout = scaledPayout(size, fam.needDays);
-    const k = size / 50000;
+    const dll = fam.dllOn ? LUCID_DLL[size] : ((fam.dllBySize && fam.dllBySize[size]) || 0);
+    const caps = fam.caps ? fam.caps[size] : null;
+    // Scaling: Flex uses its published table; the rest trade full size from day one. Both go through
+    // the engine's tierTable path, with the family's fixed DLL on every row.
+    const tierTable = (fam.scaling ? LUCID_FLEX_SCALING[size] : [[0, grid.maxMini]]).map(([thr, maxMini]) => ({ thr, maxMini, dll }));
+    const trail = fam.evalTrail || 'eod';
     return {
       firmKey: 'lucid', firmName: 'Lucid Trading',
       familyKey, size, name: fam.name, evalRequired: fam.evalRequired,
       target: grid.target, mll, maxMini: grid.maxMini, fundedMaxMini: grid.maxMini,
       ddLock: LUCID_DD_LOCK, evalDdLock: LUCID_DD_LOCK, paDdLock: LUCID_DD_LOCK,
-      trailMode: 'eod', evalDeadline: 0, breachModeOverride: null,
+      trailMode: trail, fundedTrailMode: fam.fundedTrail || trail, evalDeadline: 0, breachModeOverride: null,
       consistencyStage: fam.consistencyStage, consistencyPct: fam.consistencyPct,
-      dllStage: fam.dllStage, dll, evalDll: fam.evalRequired ? dll : 0, dllSourced: fam.dllSourced !== false,
-      minTradeDays: fam.minTradeDays,
-      needDays: payout.needDays, dayThr: payout.dayThr, minReq: payout.minReq, reqFrac: payout.reqFrac, maxReq: payout.maxReq,
-      needDaysSourced: fam.needDaysSourced !== false,
-      split: fam.split, safetyNet: 0, tierTable: null, maxPayouts: null, payoutCaps: null,
-      // Lucid: max 5 funded accounts per household across ALL programs (support:
-      // maximum-number-of-accounts); trade copiers permitted, same-direction only.
+      dllStage: fam.evalRequired ? (dll ? 'eval+funded' : 'none') : 'funded',
+      dll, evalDll: fam.evalRequired ? dll : 0, dllSourced: true,
+      minTradeDays: 0,
+      needDays: fam.needDays, dayThr: fam.dayThr ? fam.dayThr[size] : 0,
+      cycleGoals: fam.cycleGoalsBySize ? fam.cycleGoalsBySize[size] : (fam.cycleGoals || null),
+      minReq: 500, reqFrac: fam.reqFrac,
+      maxReq: caps ? caps[0] : Infinity, payoutCaps: caps,
+      needDaysSourced: true,
+      split: fam.split, safetyNet: fam.buffer ? mll + 100 : 0, tierTable, maxPayouts: fam.maxPayouts || null,
+      // Lucid: max 5 funded accounts per household across ALL programs; trade copiers permitted,
+      // same-direction only.
       maxAccounts: 5,
-      tierStartMini: Math.max(1, Math.round(2 * k)), tierStepDollars: Math.round(1000 * k), tierMaxMini: grid.maxMini,
-      fee: (fam.feeDefault && fam.feeDefault[size]) || 150, feeSourced: fam.feeSourced !== false,
+      tierStartMini: tierTable[0].maxMini, tierStepDollars: 0, tierMaxMini: grid.maxMini,   // unused when tierTable set
+      fee: fam.feeDefault[size], feeSourced: true,
       activationFee: 0,
-      pricingModel: fam.pricingModel || 'flat',
+      pricingModel: 'flat',
       notes: fam.notes,
     };
   }
 
   /* -----------------------------------------------------------------------
    * Apex Trader Funding — full current lineup, transcribed from live checkout
-   * cards (user-supplied, Aug 2026) plus Apex's own help-center articles for
+   * cards (Aug 2026, re-verified 2026-12-04) plus Apex's own help-center articles for
    * the mechanics (intraday/EOD trailing definitions, scaling levels with
    * per-level DLLs, payout caps, safety net, 50% consistency).
    * All 4 families share the size grid; they differ in drawdown mechanic
@@ -1081,8 +1119,9 @@ break;case"<bookViews":;case"<bookViews>":;case"</bookViews>":break;case"<workbo
    * expiry is a failed attempt. Min 1 day to pass, no eval consistency rule.
    * PAs: 50% consistency at payout, 100% split, $500 min request, safety net
    * = drawdown+$100 must remain, first-request cap per size, payouts every 5
-   * qualifying days, PA closes after 6 payouts (only the FIRST payout is
-   * modeled here — same objective as the Lucid module).
+   * qualifying days, PA closes after 6 payouts (all 6 simulated in life mode).
+   * Not modeled: PA inactivity closure (needs two $50 profit days per 30
+   * calendar days) and the hedging / correlated-instruments rule.
    * ------------------------------------------------------------------- */
   const APEX_SIZE_GRID = {
     25000:  { target: 1500, mll: 1000, evalMini: 4,  paMini: 2 },
@@ -1098,13 +1137,22 @@ break;case"<bookViews":;case"<bookViews>":;case"</bookViews>":break;case"<workbo
     100000: [{ thr: 0, maxMini: 3, dll: 1750 }, { thr: 2000, maxMini: 4, dll: 1750 }, { thr: 3000, maxMini: 5, dll: 1750 }, { thr: 5000, maxMini: 6, dll: 2500 }, { thr: 10000, maxMini: 6, dll: 3500 }],
     150000: [{ thr: 0, maxMini: 4, dll: 2500 }, { thr: 2000, maxMini: 5, dll: 2500 }, { thr: 3000, maxMini: 7, dll: 2500 }, { thr: 5000, maxMini: 10, dll: 3000 }, { thr: 10000, maxMini: 10, dll: 4000 }],
   };
-  // Full payout-cap schedule by request number 1-6, per size (EOD payouts article's table; its
-  // 25K/150K entries match the intraday article's examples, so the table is shared across families).
+  // Full payout-cap schedule by request number 1-6, per family per size (help center: "EOD
+  // Payouts" and "Intraday Trailing Drawdown Payouts", re-checked 2026-12-04). The two ladders
+  // match at 25K/150K but differ at 50K and 100K.
   const APEX_PAYOUT_CAPS = {
-    25000:  [1000, 1000, 1000, 1000, 1000, 1000],
-    50000:  [1500, 1500, 2000, 2500, 2500, 3000],
-    100000: [2000, 2500, 2500, 3000, 4000, 4000],
-    150000: [2500, 3000, 3000, 3000, 4000, 5000],
+    eod: {
+      25000:  [1000, 1000, 1000, 1000, 1000, 1000],
+      50000:  [1500, 1500, 2000, 2500, 2500, 3000],
+      100000: [2000, 2500, 2500, 3000, 4000, 4000],
+      150000: [2500, 3000, 3000, 3000, 4000, 5000],
+    },
+    intraday: {
+      25000:  [1000, 1000, 1000, 1000, 1000, 1000],
+      50000:  [1500, 2000, 2500, 2500, 3000, 3000],
+      100000: [2000, 2500, 3000, 3000, 4000, 4000],
+      150000: [2500, 3000, 3000, 4000, 4000, 5000],
+    },
   };
   // Qualifying-day minimum profit, per family per size (the two articles differ).
   const APEX_DAYTHR = {
@@ -1117,29 +1165,30 @@ break;case"<bookViews":;case"<bookViews>":;case"</bookViews>":break;case"<workbo
 
   // Fees: five-pack per-attempt price where a pack exists (the realistic
   // marginal cost given 30-day expiry + no resets), else the one-pack price.
-  // All from live checkout with Apex's standing coupon, Aug 2026.
+  // Eval and PA-activation fees from the apextraderfunding.com product picker
+  // (Tradovate) with Apex's standing coupon, re-checked 2026-12-04.
   const APEX_FAMILIES = {
     intraday: {
       name: 'Apex Intraday Trail', trailMode: 'intraday', evalDllOn: false,
-      fee: { 25000: 14.99, 50000: 19, 100000: 35, 150000: 49 },
-      activation: { 25000: 59, 50000: 59, 100000: 59, 150000: 59 },
-      notes: 'Cheapest evals in the lineup, but the drawdown threshold ratchets in REAL TIME on unrealized open-trade highs — strategies with deep intra-trade excursions breach it far more often than an EOD trail. $59 PA activation.',
+      fee: { 25000: 16.70, 50000: 19.60, 100000: 79, 150000: 119 },
+      activation: { 25000: 115, 50000: 119, 100000: 139, 150000: 155 },
+      notes: 'Cheapest evals at 25K/50K, but the drawdown threshold ratchets in REAL TIME on unrealized open-trade highs — strategies with deep intra-trade excursions breach it far more often than an EOD trail. PA activation $115–$155 by size.',
     },
     eod: {
       name: 'Apex EOD Trail', trailMode: 'eod', evalDllOn: true,
-      fee: { 25000: 39, 50000: 49, 100000: 89, 150000: 179 },
-      activation: { 25000: 119, 50000: 139, 100000: 149, 150000: 159 },
+      fee: { 25000: 45, 50000: 49, 100000: 99, 150000: 225 },
+      activation: { 25000: 149, 50000: 149, 100000: 149, 150000: 149 },
       notes: 'Drawdown threshold moves only on closing balances (same mechanic as Lucid), gentler on volatile intraday strategies — priced accordingly. Eval stage carries a hard daily loss limit. Higher activation fee.',
     },
     intradayNoAct: {
       name: 'Apex Intraday Trail (no-activation)', trailMode: 'intraday', evalDllOn: false,
-      fee: { 25000: 59, 50000: 49, 100000: 59, 150000: 159 },
+      fee: { 25000: 59, 50000: 81, 100000: 79, 150000: 179 },
       activation: { 25000: 0, 50000: 0, 100000: 0, 150000: 0 },
       notes: 'Identical rules to Apex Intraday Trail — dearer eval, free PA activation. Wins when you expect to pass in few attempts; the standard variant wins when you expect to burn several evals first.',
     },
     eodNoAct: {
       name: 'Apex EOD Trail (no-activation)', trailMode: 'eod', evalDllOn: true,
-      fee: { 25000: 89, 50000: 109, 100000: 159, 150000: 249 },
+      fee: { 25000: 89, 50000: 109, 100000: 109, 150000: 249 },   // 100K/150K sold as single packs only
       activation: { 25000: 0, 50000: 0, 100000: 0, 150000: 0 },
       notes: 'Identical rules to Apex EOD Trail — dearer eval, free PA activation. Same few-attempts-vs-many-attempts trade as the intraday no-activation variant.',
     },
@@ -1167,7 +1216,7 @@ break;case"<bookViews":;case"<bookViews>":;case"</bookViews>":break;case"<workbo
       dllStage: fam.evalDllOn ? 'eval+funded' : 'funded',
       dll: 0, evalDll: fam.evalDllOn ? APEX_EVAL_DLL[size] : 0, dllSourced: true,
       minTradeDays: 1,
-      needDays: 5, dayThr, minReq: 500, reqFrac: 1.0, maxReq: APEX_PAYOUT_CAPS[size][0], payoutCaps: APEX_PAYOUT_CAPS[size],
+      needDays: 5, dayThr, minReq: 500, reqFrac: 1.0, maxReq: APEX_PAYOUT_CAPS[fam.trailMode][size][0], payoutCaps: APEX_PAYOUT_CAPS[fam.trailMode][size],
       needDaysSourced: true,
       split: 1.0, safetyNet: grid.mll + 100, tierTable: APEX_TIERS[size], maxPayouts: 6,
       // Apex: up to 20 active PAs per household, copy trading across your own PAs explicitly
@@ -1907,7 +1956,7 @@ async function simulateAccount(pool, shift0, costNq, s, cfg, opts) {
   // safetyNet are engine no-ops at their Lucid defaults, so Lucid behavior is untouched.
   const breachMode = cfg.breachModeOverride || s.breachMode;
   const evalBase = { costNq, horizon: s.horizon, blockLength: s.blockLen, consistencyLimit: evalConsistencyLimit, breachMode, target: cfg.target, mll: cfg.mll, ddLock: cfg.evalDdLock, minTradeDays: cfg.minTradeDays, dll: cfg.evalDll, dllLiquidate: !!cfg.dllLiquidate, trailMode: cfg.trailMode, deadline: cfg.evalDeadline };
-  const fundedBase = { costNq, blockLength: 5, breachMode, mll: cfg.mll, ddLock: cfg.paDdLock, dll: cfg.dll, dllLiquidate: !!cfg.dllLiquidate, tierStartMini: cfg.tierStartMini, tierStepDollars: cfg.tierStepDollars, tierMaxMini: cfg.tierMaxMini, tierTable: cfg.tierTable, trailMode: cfg.trailMode, safetyNet: cfg.safetyNet, needDays: cfg.needDays, dayThr: cfg.dayThr, minReq: cfg.minReq, reqFrac: cfg.reqFrac, maxReq: cfg.maxReq, split: cfg.split, fundedConsistencyLimit };
+  const fundedBase = { costNq, blockLength: 5, breachMode, mll: cfg.mll, ddLock: cfg.paDdLock, dll: cfg.dll, dllLiquidate: !!cfg.dllLiquidate, tierStartMini: cfg.tierStartMini, tierStepDollars: cfg.tierStepDollars, tierMaxMini: cfg.tierMaxMini, tierTable: cfg.tierTable, trailMode: cfg.fundedTrailMode || cfg.trailMode, safetyNet: cfg.safetyNet, cycleGoals: cfg.cycleGoals || null, needDays: cfg.needDays, dayThr: cfg.dayThr, minReq: cfg.minReq, reqFrac: cfg.reqFrac, maxReq: cfg.maxReq, split: cfg.split, fundedConsistencyLimit };
 
   let headline = null, control = null, modes = null, deg = null, sweep = null, bestEval = null, bestSpeed = null;
 
@@ -1973,7 +2022,7 @@ async function simulateAccount(pool, shift0, costNq, s, cfg, opts) {
   // Full account-LIFE simulation at the lifetime-chosen size, at full precision: one trading year
   // (250 sessions) of repeated payout cycles — per-request caps, consistency + qualifying-day
   // resets each cycle, equity debited on withdrawal, Apex PAs closing after their 6th payout,
-  // Lucid running on. Banked payouts survive a later blow-up.
+  // LucidFlex/Direct moving live after their 5th, LucidPro/Daily running on. Banked payouts survive a later blow-up.
   const life = await onStep(lifeFor(best.nContracts, quick ? 1200 : Math.min(s.nSims, 10000), s.seed + 9));
   life.netLifetime = life.expLifetimeIncome - life.blownRate * s.blownCost;
 
@@ -2365,16 +2414,31 @@ function renderSweep(R) {
     R.sweep.map(d => `<tr${(d.mnq === suggMnq || d.mnq === speedMnq) ? ' class="best"' : ''}><td>${d.mnq}×${d.mnq === chosen ? ' ◀ yours' : ''}${d.mnq === suggMnq ? ' ★ cheapest' : ''}${d.mnq === speedMnq ? ' ⚡ fastest' : ''}</td><td>${fmtPct(d.r.passRate)}</td><td>${fmtPct(d.r.passCI[0])}–${fmtPct(d.r.passCI[1])}</td><td>${fmtPct(d.c.passRate)}</td><td>${((d.r.passRate - d.c.passRate) * 100).toFixed(1)}</td><td>${fmtPct(d.r.breachRate)}</td><td>${d.r.medianDaysToPass ?? '—'}</td><td>${isFinite(d.costPerPass) ? fmtUsd(d.costPerPass) : '—'}</td><td>${fmtSess(d.expSessions)}</td></tr>`).join('') + '</table>';
 }
 
+// Shared payout-rule wording: qualifying days and/or per-cycle profit goal, and the request cap.
+const capTxt = cfg => isFinite(cfg.maxReq)
+  ? `≤ ${cfg.payoutCaps && cfg.payoutCaps.some(c => c !== cfg.maxReq) ? cfg.payoutCaps.map(fmtUsd).join('/') + ' by payout #' : fmtUsd(cfg.maxReq)}`
+  : '(no cap)';
+function payoutGateTxt(cfg) {
+  const parts = [];
+  if (cfg.needDays) parts.push(`${cfg.needDays} day${cfg.needDays === 1 ? '' : 's'} ≥${fmtUsd(cfg.dayThr)}`);
+  const g = cfg.cycleGoals;
+  if (g && g.some(x => x > 1)) parts.push(`cycle profit goal ${g.map(fmtUsd).join(' then ')}`);
+  else if (g) parts.push('positive profit since last payout');
+  return parts.length ? parts.join(' + ') : 'no qualifying days';
+}
+function scalingTxt(cfg) {
+  if (cfg.firmKey === 'apex') return `scaling levels ${cfg.tierTable[0].maxMini}→${cfg.fundedMaxMini} minis by profit (DLL rises with level)`;
+  const t = cfg.tierTable;
+  return t.length > 1 ? `scaling plan ${t.map(r => `${r.maxMini}@${fmtUsd(r.thr)}`).join(' → ')} minis by EOD profit` : `full ${t[0].maxMini}-mini size from day one (no scaling plan)`;
+}
 function renderFunded(R) {
   const { funded, best, detail, s, cfg } = R; const good = cssVar('--good-text'), crit = cssVar('--crit');
-  const tierTxt = cfg.tierTable
-    ? `scaling levels ${cfg.tierTable[0].maxMini}→${cfg.fundedMaxMini} minis by profit (DLL rises with level)`
-    : `tiers ${cfg.tierStartMini}-${cfg.tierMaxMini} minis by EOD profit (+1 per ${fmtUsd(cfg.tierStepDollars)})`;
+  const tierTxt = scalingTxt(cfg);
   const reqTxt = cfg.safetyNet
-    ? `request profit above the ${fmtUsd(cfg.safetyNet)} safety net ≤ ${fmtUsd(cfg.maxReq)}`
-    : `request ${Math.round(cfg.reqFrac * 100)}% ≤ ${fmtUsd(cfg.maxReq)}`;
+    ? `request profit above the ${fmtUsd(cfg.safetyNet)} safety net ${capTxt(cfg)}`
+    : `request ${Math.round(cfg.reqFrac * 100)}% ${capTxt(cfg)}`;
   const splitTxt = cfg.split >= 1 ? '100% yours' : `${Math.round(cfg.split * 100)}/${Math.round((1 - cfg.split) * 100)} split`;
-  const payoutTxt = `payout: ${cfg.needDays} day${cfg.needDays === 1 ? '' : 's'} ≥${fmtUsd(cfg.dayThr)} · ${reqTxt} · ${splitTxt}${cfg.maxPayouts ? ` · PA closes after ${cfg.maxPayouts} payouts` : ''}`;
+  const payoutTxt = `payout: ${payoutGateTxt(cfg)} · ${reqTxt} · ${splitTxt}${cfg.maxPayouts ? ` · account ${cfg.firmKey === 'apex' ? 'closes' : 'moves live'} after ${cfg.maxPayouts} payouts` : ''}`;
   $('fundedTag').textContent = `${tierTxt} · ${payoutTxt}`;
   const life = R.life;
   $('fundTiles').innerHTML =
@@ -2459,25 +2523,26 @@ function renderAutoDetectCard(confirmed, screened, indep) {
 function renderMethod(R) {
   const s = R.s, I = L.INSTRUMENTS[s.inst], cfg = R.cfg;
   const isApex = cfg.firmKey === 'apex';
-  const trailTxt = cfg.trailMode === 'intraday' ? 'INTRADAY-trailing (ratchets in real time on unrealized open-trade highs)' : 'EOD-trailing';
-  const tierTxt = cfg.tierTable
+  const trailTxt = (cfg.trailMode === 'intraday' ? 'INTRADAY-trailing (ratchets in real time on unrealized open-trade highs)' : 'EOD-trailing')
+    + (cfg.fundedTrailMode && cfg.fundedTrailMode !== cfg.trailMode ? ` in the eval, ${cfg.fundedTrailMode === 'intraday' ? 'INTRADAY' : 'EOD'}-trailing once funded` : '');
+  const tierTxt = isApex
     ? `funded scaling levels ${cfg.tierTable.map(t => `${t.maxMini}@${fmtUsd(t.thr)}`).join(' → ')} minis, per-level DLL ${cfg.tierTable.map(t => fmtUsd(t.dll)).join('/')}`
-    : `funded tiers ${cfg.tierStartMini}→${cfg.tierMaxMini} minis (+1 per ${fmtUsd(cfg.tierStepDollars)} profit${cfg.size !== 50000 ? ', scaled from Lucid’s published $50K progression — exact thresholds at this size aren’t published' : ''})`;
+    : `funded ${scalingTxt(cfg)}`;
   const consTxt = cfg.consistencyPct ? `${Math.round(cfg.consistencyPct * 100)}% consistency at the ${cfg.consistencyStage} stage` : 'no consistency rule';
-  const dllTxt = cfg.tierTable ? 'DLL per scaling level (see above)' : (cfg.evalRequired && cfg.evalDll ? `${fmtUsd(cfg.evalDll)} eval DLL — soft breach, locks trading not the account` : (cfg.dll ? `${fmtUsd(cfg.dll)} DLL — soft breach, locks trading not the account${cfg.dllSourced ? '' : ' (amount estimated)'}` : 'no DLL'));
-  const reqTxt = cfg.safetyNet ? `request profit above the ${fmtUsd(cfg.safetyNet)} safety net (drawdown+$100 stays in the account) ≤ ${fmtUsd(cfg.maxReq)} first-payout cap` : `request ${Math.round(cfg.reqFrac * 100)}% ≤ ${fmtUsd(cfg.maxReq)}`;
+  const dllTxt = isApex ? 'DLL per scaling level (see above)' : (cfg.evalRequired && cfg.evalDll ? `${fmtUsd(cfg.evalDll)} eval DLL — soft breach, locks trading not the account` : (cfg.dll ? `${fmtUsd(cfg.dll)} DLL — soft breach, locks trading not the account${cfg.dllSourced ? '' : ' (amount estimated)'}` : 'no DLL'));
+  const reqTxt = cfg.safetyNet ? `request profit above the ${fmtUsd(cfg.safetyNet)} safety net (drawdown+$100 stays in the account) ${capTxt(cfg)}` : `request ${Math.round(cfg.reqFrac * 100)}% ${capTxt(cfg)}`;
   const splitTxt = cfg.split >= 1 ? '100% payout (no split)' : `${Math.round(cfg.split * 100)}/${Math.round((1 - cfg.split) * 100)} split`;
   const deadlineTxt = cfg.evalDeadline ? ` · eval expires after 30 days (~${cfg.evalDeadline} sessions), no resets — expiry modeled as a failed attempt` : '';
   const propRulesTxt = cfg.evalRequired
-    ? `<b>Prop rules coded (${cfg.name} $${cfg.size / 1000}K evaluation):</b> target ${fmtUsd(cfg.target)} · MLL ${fmtUsd(cfg.mll)} ${trailTxt}${cfg.evalDdLock <= 1000 ? `, locks at start+${fmtUsd(cfg.evalDdLock)}` : ` (PA locks at start+${fmtUsd(cfg.paDdLock)}; the eval trail has no early lock)`} · ${dllTxt} · ${consTxt} · ${cfg.maxMini}-mini eval cap${cfg.fundedMaxMini !== cfg.maxMini ? ` (funded cap ${cfg.fundedMaxMini})` : ''}${cfg.minTradeDays ? ` · ${cfg.minTradeDays}-day minimum` : ''}${deadlineTxt} · ${tierTxt} · qualifying day ≥${fmtUsd(cfg.dayThr)} for ${cfg.needDays} day${cfg.needDays === 1 ? '' : 's'}${cfg.needDaysSourced ? '' : ' (cadence estimated)'} · ${reqTxt}, ${splitTxt}${cfg.maxPayouts ? `, PA closes after ${cfg.maxPayouts} payouts` : ''} · eval fee ${fmtUsd(cfg.fee)}${isApex ? ' (5-pack rate)' : ''}${cfg.activationFee ? ` + ${fmtUsd(cfg.activationFee)} one-time activation` : ''}${cfg.feeSourced ? '' : ' (estimated)'}${cfg.pricingModel === 'dynamic' ? ', dynamic per-trader — edit to match your quote' : ''}.`
-    : `<b>Prop rules coded (${cfg.name} $${cfg.size / 1000}K, no evaluation):</b> instant-funded for ${fmtUsd(cfg.fee)}${cfg.feeSourced ? '' : ' (estimated)'} · funded MLL ${fmtUsd(cfg.mll)} ${trailTxt}, locks at start+${fmtUsd(cfg.paDdLock)} · ${dllTxt} · ${consTxt} · ${cfg.fundedMaxMini}-mini cap · ${tierTxt} · qualifying day ≥${fmtUsd(cfg.dayThr)} for ${cfg.needDays} day${cfg.needDays === 1 ? '' : 's'}${cfg.needDaysSourced ? '' : ' (cadence estimated)'} · ${reqTxt}, ${splitTxt}.`;
+    ? `<b>Prop rules coded (${cfg.name} $${cfg.size / 1000}K evaluation):</b> target ${fmtUsd(cfg.target)} · MLL ${fmtUsd(cfg.mll)} ${trailTxt}${cfg.evalDdLock <= 1000 ? `, locks at start+${fmtUsd(cfg.evalDdLock)}` : ` (PA locks at start+${fmtUsd(cfg.paDdLock)}; the eval trail has no early lock)`} · ${dllTxt} · ${consTxt} · ${cfg.maxMini}-mini eval cap${cfg.fundedMaxMini !== cfg.maxMini ? ` (funded cap ${cfg.fundedMaxMini})` : ''}${cfg.minTradeDays ? ` · ${cfg.minTradeDays}-day minimum` : ''}${deadlineTxt} · ${tierTxt} · payout gate: ${payoutGateTxt(cfg)}${cfg.needDaysSourced ? '' : ' (cadence estimated)'} · ${reqTxt}, ${splitTxt}${cfg.maxPayouts ? `, account ${isApex ? 'closes' : 'moves live'} after ${cfg.maxPayouts} payouts` : ''} · eval fee ${fmtUsd(cfg.fee)}${isApex ? ' (5-pack rate)' : ''}${cfg.activationFee ? ` + ${fmtUsd(cfg.activationFee)} one-time activation` : ''}${cfg.feeSourced ? '' : ' (estimated)'}${cfg.pricingModel === 'dynamic' ? ', dynamic per-trader — edit to match your quote' : ''}.`
+    : `<b>Prop rules coded (${cfg.name} $${cfg.size / 1000}K, no evaluation):</b> instant-funded for ${fmtUsd(cfg.fee)}${cfg.feeSourced ? '' : ' (estimated)'} · funded MLL ${fmtUsd(cfg.mll)} ${trailTxt}, locks at start+${fmtUsd(cfg.paDdLock)} · ${dllTxt} · ${consTxt} · ${cfg.fundedMaxMini}-mini cap · ${tierTxt} · payout gate: ${payoutGateTxt(cfg)}${cfg.needDaysSourced ? '' : ' (cadence estimated)'} · ${reqTxt}, ${splitTxt}${cfg.maxPayouts ? `, moves live after ${cfg.maxPayouts} payouts` : ''}.`;
   const estFlags = [];
   if (!cfg.feeSourced) estFlags.push(cfg.evalRequired ? 'the eval fee' : 'the instant-funding fee');
   if (cfg.dll && !cfg.dllSourced) estFlags.push('the DLL amount');
   if (cfg.evalRequired && !cfg.needDaysSourced) estFlags.push('the payout cadence (days)');
   const unconfirmedTxt = isApex
-    ? `<b>Apex modeling notes (read before trusting):</b> the intraday trail's within-trade ordering is unknowable from a trade list, so the sim assumes each trade's PEAK comes before its trough — the conservative reading (slightly overstates breach risk). Run-up peaks are taken gross (fees hit at close). The 30-day eval life is approximated as ${L.getAccountConfig('apex', 'intraday', 50000).evalDeadline} trading sessions. DLLs are modeled per Apex's own article: monitored in real time INCLUDING unrealized losses, auto-liquidated at the limit (a deep-MAE trade trips it even if it would have recovered; the day's loss is bounded at −DLL; liquidation can even shield the account by halting an excursion before the trailing threshold) — never account-ending. Consistency (largest day &lt; 50% of profit since last payout) is checked at payout eligibility only and is non-fatal, exactly as simulated. The full PA life is simulated — all 6 payouts at Apex's real rising per-request caps, consistency and qualifying days resetting each cycle, the PA closing after the 6th; the payout-cap table is shared between the EOD and intraday product lines per Apex's own articles, whose examples agree at both ends. Degradation stress shrinks winners' closed P&L but not their run-up peaks — conservative for intraday-trail accounts. NOT simulated (behavioral rules a trade list can't see): all positions flat by 4:59 PM ET — this tool is intraday-only anyway, but confirm your strategy never holds through the close; no news straddling (orders on both sides into a release); all stacked accounts same-direction. ${cfg.notes} Rules and prices transcribed from Apex's live checkout and help-center articles, Aug 2026.`
-    : `<b>Unconfirmed with Lucid (verify in writing):</b> whether the MLL breaches on unrealized intraday equity (the breach-basis table shows all three readings) · funded trailing carry-over · consistency denominator · payout-cap basis.${estFlags.length ? ` For ${cfg.name} $${cfg.size / 1000}K specifically, ${estFlags.join(', ')} ${estFlags.length > 1 ? 'are' : 'is'} an editable estimate, not a published figure — edit the Settings fields if you have your real terms.` : ''} ${cfg.notes} Rules coded to published terms as of Aug 2026.`;
+    ? `<b>Apex modeling notes (read before trusting):</b> the intraday trail's within-trade ordering is unknowable from a trade list, so the sim assumes each trade's PEAK comes before its trough — the conservative reading (slightly overstates breach risk). Run-up peaks are taken gross (fees hit at close). The 30-day eval life is approximated as ${L.getAccountConfig('apex', 'intraday', 50000).evalDeadline} trading sessions. DLLs are modeled per Apex's own article: monitored in real time INCLUDING unrealized losses, auto-liquidated at the limit (a deep-MAE trade trips it even if it would have recovered; the day's loss is bounded at −DLL; liquidation can even shield the account by halting an excursion before the trailing threshold) — never account-ending. Consistency (largest day &lt; 50% of profit since last payout) is checked at payout eligibility only and is non-fatal, exactly as simulated. The full PA life is simulated — all 6 payouts at Apex's real rising per-request caps, consistency and qualifying days resetting each cycle, the PA closing after the 6th; the EOD and intraday product lines each use their own published payout-cap ladder. Degradation stress shrinks winners' closed P&L but not their run-up peaks — conservative for intraday-trail accounts. NOT simulated (behavioral rules a trade list can't see): all positions flat by 4:59 PM ET — this tool is intraday-only anyway, but confirm your strategy never holds through the close; no news straddling (orders on both sides into a release); all stacked accounts same-direction; no hedging across correlated instruments; PAs close if they don't record two $50 profit days within 30 calendar days. ${cfg.notes} Rules and prices transcribed from Apex's live checkout and help-center articles, re-verified Dec 2026.`
+    : `<b>Unconfirmed with Lucid (verify in writing):</b> whether the MLL breaches on unrealized intraday equity (the breach-basis table shows all three readings) · funded trailing carry-over · consistency denominator · whether the 60%-of-peak scaling DLL replaces the fixed DLL early enough to matter (the fixed DLL is modeled) · On Demand intraday payouts (not modeled).${estFlags.length ? ` For ${cfg.name} $${cfg.size / 1000}K specifically, ${estFlags.join(', ')} ${estFlags.length > 1 ? 'are' : 'is'} an editable estimate, not a published figure — edit the Settings fields if you have your real terms.` : ''} ${cfg.notes} Rules and prices coded to Lucid’s published terms and checkout as of Dec 2026, at the checkout default (Daily Loss Limit ON).`;
   $('methodList').innerHTML = [
     `<b>Friction model:</b> ${s.inst} priced at ${fmtUsd2(s.comm)}/side commission + ${fmtUsd2(s.exch)}/side exchange&NFA + ${s.slipTicks} tick/side slippage (${fmtUsd2(I.tickVal)}/tick) = <b>${fmtUsd2(R.realSrc)}/RT</b>. Exchange/NFA fees from the CME schedule; commissions a retail-broker default (Aug 2026). All editable in Settings. Micros pay the same slippage per unit exposure but 10× the commission+exchange.`,
     `<b>Cost back-out:</b> ${R.btSrc > 0 ? `your backtest charged ${fmtUsd2(R.btSrc)}/RT, so the sim applies only the ${fmtUsd2(R.realSrc - R.btSrc)}/RT gap to reach real-market friction` : 'no backtest cost detected — full real-market friction is charged as if the P&L were gross'}.`,
@@ -2487,7 +2552,7 @@ function renderMethod(R) {
     propRulesTxt,
     unconfirmedTxt,
     `<b>Cheapest / fastest eval size:</b> two different objectives, not raw pass probability — an eval account is a cheap, re-armable option, so both can point at a different size than the funded-sizing optimum below (which optimizes a separate, blown-account-cost objective, deliberately — none of the three are the same problem). Both share one renewal argument: each attempt runs until it either passes or breaches; a breach forces a re-arm (pay the eval fee again, try again); a pass ends it. Conditional on an attempt resolving, eventual-pass share pHat = passRate / (passRate + breachRate), so expected attempts including the one that passes = 1/pHat. <b>Cheapest</b> minimizes eval fee × expected attempts. <b>Fastest</b> minimizes expected sessions = (expected attempts − 1) × avg sessions-to-breach + avg sessions-to-pass — the engine now tracks avg/median sessions-to-breach alongside the existing sessions-to-pass, from the same simulation, no extra runs. Both assume a flat fee per attempt and, per this eval's no-deadline rule, that a still-running path isn't a failure — only a breach forces a new fee and restarts that one attempt's clock. Sizes where fewer than half the simulated paths resolved within the analysis horizon are excluded from both suggestions (flagged when even the winner is thin) because the ratio is estimated from too few resolved outcomes to trust.`,
-    `<b>Auto-detect best account:</b> screens every account configuration across Lucid Trading AND Apex Trader Funding (${L.FIRM_KEYS.map(k => `${L.FIRMS[k].familyKeys.length * L.FIRMS[k].sizes.length} ${L.FIRMS[k].name}`).join(' + ')} = ${L.FIRM_KEYS.reduce((a, k) => a + L.FIRMS[k].familyKeys.length * L.FIRMS[k].sizes.length, 0)} configs), coarsely (~1,200–1,500 sims/point), ranks by net advantage = E[net income once funded] − E[$ cost of getting funded] (eval fee × expected attempts + activation fee, or the flat instant-funding fee for LucidDirect), then re-simulates the top 4 per-account PLUS the top 2 by stacked advantage at your full simulation settings, picks a winner, and finally RE-SIMULATES THE WINNER ALONE with independent seeds — the selection run decides who wins, the fresh run supplies every number reported for it (a selection/estimation split, guarding against the winner's-curse optimism inherent in taking the maximum of 32 noisy estimates). The funded size inside each config is likewise chosen on the lifetime objective: the first-payout sweep nominates the top 3 candidate sizes, each gets a full-year life simulation, best net lifetime income wins. The ranking metric is <b>lifetime advantage</b>: a 250-session (one trading year) simulation of the whole funded-account life — every payout cycle at each firm's real per-request caps (Apex's rising 1st→6th schedule; Lucid's flat cap), qualifying days and consistency resetting each cycle exactly as each firm's rules state, equity debited by each withdrawal, Apex PAs closing for good after their 6th payout while Lucid accounts keep going, and banked payouts kept even when the account later blows up — minus the expected cost of getting funded. Stacked advantage multiplies that by the firm's concurrent-account ceiling (Apex 20 copy-traded PAs, Lucid 5 funded accounts — both firms explicitly allow same-direction copiers across your own accounts); remember stacked accounts blow up together, so it scales the downside too. Splits (Lucid 90%, Apex 100%), caps, resets and closures are all inside the simulation now; the one residual cross-firm caveat is the one-year window itself — a Lucid account still open at year-end retains value the metric doesn't count, mildly favoring front-loaded income. Treat close cross-firm calls as ties and read the per-account panels. Every candidate is scored on the same objective — it doesn't know your personal risk tolerance, so a smaller, slower, cheaper account can rank below a bigger one that only marginally survives more often.`,
+    `<b>Auto-detect best account:</b> screens every account configuration across Lucid Trading AND Apex Trader Funding (${L.FIRM_KEYS.map(k => `${L.FIRMS[k].familyKeys.length * L.FIRMS[k].sizes.length} ${L.FIRMS[k].name}`).join(' + ')} = ${L.FIRM_KEYS.reduce((a, k) => a + L.FIRMS[k].familyKeys.length * L.FIRMS[k].sizes.length, 0)} configs), coarsely (~1,200–1,500 sims/point), ranks by net advantage = E[net income once funded] − E[$ cost of getting funded] (eval fee × expected attempts + activation fee, or the flat instant-funding fee for LucidDirect), then re-simulates the top 4 per-account PLUS the top 2 by stacked advantage at your full simulation settings, picks a winner, and finally RE-SIMULATES THE WINNER ALONE with independent seeds — the selection run decides who wins, the fresh run supplies every number reported for it (a selection/estimation split, guarding against the winner's-curse optimism inherent in taking the maximum of 32 noisy estimates). The funded size inside each config is likewise chosen on the lifetime objective: the first-payout sweep nominates the top 3 candidate sizes, each gets a full-year life simulation, best net lifetime income wins. The ranking metric is <b>lifetime advantage</b>: a 250-session (one trading year) simulation of the whole funded-account life — every payout cycle at each firm's real per-request caps (Apex's rising 1st→6th schedule; Lucid's per-plan caps), qualifying days and consistency resetting each cycle exactly as each firm's rules state, equity debited by each withdrawal, Apex PAs closing for good after their 6th payout, LucidFlex and LucidDirect moving live after their 5th (the sim stops collecting there) while LucidPro and LucidDaily keep going, and banked payouts kept even when the account later blows up — minus the expected cost of getting funded. Stacked advantage multiplies that by the firm's concurrent-account ceiling (Apex 20 copy-traded PAs, Lucid 5 funded accounts — both firms explicitly allow same-direction copiers across your own accounts); remember stacked accounts blow up together, so it scales the downside too. Splits (Lucid 90%, Apex 100%), caps, resets and closures are all inside the simulation now; the one residual cross-firm caveat is the one-year window itself — a Lucid account still open at year-end retains value the metric doesn't count, mildly favoring front-loaded income. Treat close cross-firm calls as ties and read the per-account panels. Every candidate is scored on the same objective — it doesn't know your personal risk tolerance, so a smaller, slower, cheaper account can rank below a bigger one that only marginally survives more often.`,
     `<b>Engine:</b> the Monte Carlo was reconciled against the reference Python notebook (pass/breach/qualify within Monte Carlo error at 20k sims; deterministic edge cases exact; zero-edge control converges to the e^(−T/a)=22.3% analytic floor). Trades are dated at ENTRY, so overnight swings are invisible — intraday strategies only. Not financial advice.`,
   ].map(x => `<li>${x}</li>`).join('');
 }
